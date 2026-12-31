@@ -26,10 +26,19 @@ Use **TeleDrive** directly in your browser with zero installation, or download t
 
 ---
 
-## Preview
+## Previews
 
 <div align="center">
-  <img src="docs/screenshots/web-app.png" alt="TeleDrive Web App" width="520" />
+<table>
+  <tr>
+    <td align="center"><b>Android APK Preview</b><br/><sub>Native Jetpack Compose UI (Cloud Drive &amp; Multi-Select)</sub></td>
+    <td align="center"><b>Web App Preview</b><br/><sub>Browser Client (Live on Cloudflare)</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/android-preview.png" alt="TeleDrive Android APK Preview" width="260" /></td>
+    <td align="center"><img src="docs/screenshots/web-app.png" alt="TeleDrive Web App Preview" width="460" /></td>
+  </tr>
+</table>
 </div>
 
 ---
