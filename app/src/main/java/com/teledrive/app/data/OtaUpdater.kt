@@ -1,0 +1,161 @@
+package com.teledrive.app.data
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.teledrive.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class OtaReleaseInfo(
+    val versionName: String,
+    val apkUrl: String,
+    val notes: String
+)
+
+sealed class OtaState {
+    data object Idle : OtaState()
+    data object Checking : OtaState()
+    data class UpToDate(val currentVersion: String) : OtaState()
+    data class UpdateAvailable(val release: OtaReleaseInfo) : OtaState()
+    data class Downloading(val progress: Float) : OtaState()
+    data class Error(val message: String) : OtaState()
+}
+
+class OtaUpdater(private val context: Context) {
+
+    suspend fun checkForUpdate(githubRepoOrUrl: String): OtaState = withContext(Dispatchers.IO) {
+        val raw = githubRepoOrUrl.trim()
+        if (raw.isBlank()) {
+            return@withContext OtaState.Error("Set GitHub repo (e.g. user/TeleDrive) or update JSON URL")
+        }
+
+        if (raw.startsWith("http://", ignoreCase = true)) {
+            return@withContext OtaState.Error("HTTPS is required for update URLs")
+        }
+        val apiUrl = if (raw.startsWith("https://", ignoreCase = true)) {
+            raw
+        } else {
+            "https://api.github.com/repos/$raw/releases/latest"
+        }
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "TeleDrive-Android")
+            }
+
+            if (conn.responseCode !in 200..299) {
+                return@withContext OtaState.Error("HTTP ${conn.responseCode}")
+            }
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val remoteTag = json.optString("tag_name", json.optString("version", "")).removePrefix("v").trim()
+            val notes = json.optString("body", json.optString("notes", ""))
+
+            var apkUrl = json.optString("apk_url", "")
+            if (apkUrl.isBlank() && json.has("assets")) {
+                val assets = json.getJSONArray("assets")
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val dlUrl = asset.optString("browser_download_url", "")
+                    if (dlUrl.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = dlUrl
+                        break
+                    }
+                }
+            }
+
+            if (remoteTag.isBlank() || apkUrl.isBlank()) {
+                return@withContext OtaState.Error("No APK asset found in release")
+            }
+            if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+                return@withContext OtaState.Error("Insecure APK download URL (HTTPS required)")
+            }
+
+            if (isNewerVersion(remoteTag, BuildConfig.VERSION_NAME)) {
+                OtaState.UpdateAvailable(OtaReleaseInfo(remoteTag, apkUrl, notes))
+            } else {
+                OtaState.UpToDate(BuildConfig.VERSION_NAME)
+            }
+        } catch (e: Exception) {
+            OtaState.Error(e.message ?: "Update check failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun downloadAndInstall(
+        apkUrl: String,
+        onProgress: (Float) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("HTTPS is required for APK download"))
+        }
+        val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
+        val outFile = File(otaDir, "teledrive_update.apk")
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15000
+                readTimeout = 30000
+            }
+            if (conn.responseCode !in 200..299) {
+                outFile.delete()
+                return@withContext Result.failure(java.io.IOException("HTTP ${conn.responseCode}"))
+            }
+            val total = conn.contentLengthLong.coerceAtLeast(1L)
+            var downloaded = 0L
+
+            conn.inputStream.use { inp ->
+                FileOutputStream(outFile).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = inp.read(buf)
+                        if (read == -1) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            outFile.delete()
+            Result.failure(e)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun isNewerVersion(remote: String, current: String): Boolean {
+        val rParts = remote.split(".").map { it.toIntOrNull() ?: 0 }
+        val cParts = current.split(".").map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(rParts.size, cParts.size)
+        for (i in 0 until maxLen) {
+            val r = rParts.getOrElse(i) { 0 }
+            val c = cParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
+    }
+}

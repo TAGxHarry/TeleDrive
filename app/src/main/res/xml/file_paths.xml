@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="ota_apks" path="ota/" />
+    <cache-path name="vault_dec" path="vault_dec/" />
+    <files-path name="tdlib_downloads" path="tdlib_files/" />
+</paths>
