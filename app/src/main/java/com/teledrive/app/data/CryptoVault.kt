@@ -117,12 +117,29 @@ object CryptoVault {
         return javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
     }
 
-    fun saveVaultPassword(prefs: SharedPreferences, password: String) {
+    private fun savePrefHash(prefs: SharedPreferences, key: String, secret: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val hash = deriveVaultKey(password, salt).encoded
+        val hash = deriveVaultKey(secret, salt).encoded
         val payload = Base64.encodeToString(salt, Base64.NO_WRAP) + ":" + Base64.encodeToString(hash, Base64.NO_WRAP)
-        prefs.edit().putString("vault_pw_hash_v1", encryptString(payload)).apply()
+        prefs.edit().putString(key, encryptString(payload)).apply()
     }
+
+    private fun verifyPrefHash(prefs: SharedPreferences, key: String, secret: String): Boolean {
+        val stored = decryptString(prefs.getString(key, "") ?: "")
+        val parts = stored.split(":")
+        if (parts.size != 2) return false
+        return try {
+            val salt = Base64.decode(parts[0], Base64.NO_WRAP)
+            val expected = Base64.decode(parts[1], Base64.NO_WRAP)
+            val actual = deriveVaultKey(secret, salt).encoded
+            java.security.MessageDigest.isEqual(expected, actual)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun saveVaultPassword(prefs: SharedPreferences, password: String) =
+        savePrefHash(prefs, "vault_pw_hash_v1", password)
 
     fun hasVaultPassword(prefs: SharedPreferences): Boolean =
         !prefs.getString("vault_pw_hash_v1", null).isNullOrBlank()
@@ -138,19 +155,32 @@ object CryptoVault {
         }
     }
 
-    fun verifyVaultPassword(prefs: SharedPreferences, password: String): Boolean {
-        val stored = decryptString(prefs.getString("vault_pw_hash_v1", "") ?: "")
-        val parts = stored.split(":")
-        if (parts.size != 2) return false
-        return try {
-            val salt = Base64.decode(parts[0], Base64.NO_WRAP)
-            val expected = Base64.decode(parts[1], Base64.NO_WRAP)
-            val actual = deriveVaultKey(password, salt).encoded
-            java.security.MessageDigest.isEqual(expected, actual)
-        } catch (_: Throwable) {
-            false
+    fun verifyVaultPassword(prefs: SharedPreferences, password: String): Boolean =
+        verifyPrefHash(prefs, "vault_pw_hash_v1", password)
+
+    fun saveAppLockPin(prefs: SharedPreferences, pin: String) =
+        savePrefHash(prefs, "app_lock_pin_hash_v1", pin)
+
+    fun hasAppLockPin(prefs: SharedPreferences): Boolean =
+        !prefs.getString("app_lock_pin_hash_v1", null).isNullOrBlank()
+
+    fun exportAppLockPinHash(prefs: SharedPreferences): String? {
+        val dec = decryptString(prefs.getString("app_lock_pin_hash_v1", "") ?: "")
+        return dec.takeIf { it.contains(":") }
+    }
+
+    fun importAppLockPinHash(prefs: SharedPreferences, payload: String) {
+        if (payload.contains(":")) {
+            prefs.edit().putString("app_lock_pin_hash_v1", encryptString(payload)).apply()
         }
     }
+
+    fun clearAppLockPin(prefs: SharedPreferences) {
+        prefs.edit().remove("app_lock_pin_hash_v1").apply()
+    }
+
+    fun verifyAppLockPin(prefs: SharedPreferences, pin: String): Boolean =
+        verifyPrefHash(prefs, "app_lock_pin_hash_v1", pin)
 
     fun encryptVaultFile(
         input: java.io.InputStream,

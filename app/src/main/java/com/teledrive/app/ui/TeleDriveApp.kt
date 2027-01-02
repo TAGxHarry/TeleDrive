@@ -1,4 +1,4 @@
-package com.teledrive.app.ui
+﻿package com.teledrive.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -61,15 +62,30 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -119,6 +135,9 @@ fun TeleDriveLogo(modifier: Modifier = Modifier, tint: Color = MaterialTheme.col
 fun TeleDriveApp(vm: TeleDriveViewModel) {
     val authStep by vm.authStep.collectAsState()
     val isLoggingOut by vm.isLoggingOut.collectAsState()
+    val appLocked by vm.appLocked.collectAsState()
+    val showOptionalPinPrompt by vm.showOptionalAppLockPrompt.collectAsState()
+    val settings by vm.settings.collectAsState()
     val otaState by vm.otaState.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
 
@@ -162,6 +181,7 @@ fun TeleDriveApp(vm: TeleDriveViewModel) {
         AnimatedContent(
             targetState = when {
                 authStep != AuthStep.READY -> "login"
+                appLocked -> "applock"
                 showSettings -> "settings"
                 else -> "home"
             },
@@ -176,6 +196,13 @@ fun TeleDriveApp(vm: TeleDriveViewModel) {
         ) { screen ->
             when (screen) {
                 "login" -> LoginScreen(vm = vm)
+                "applock" -> AppLockFullScreen(
+                    darkMode = settings.darkMode,
+                    onToggleThemeAt = triggerThemeReveal,
+                    onCheckPin = { pin -> vm.checkAppLockPin(pin) },
+                    onUnlockSuccess = { vm.completeAppUnlock() },
+                    onForgotResetAndLogout = { vm.forgotAppLockPinAndLogout() }
+                )
                 "settings" -> SettingsScreen(vm = vm, onBack = { showSettings = false })
                 else -> HomeScreen(
                     vm = vm,
@@ -232,6 +259,55 @@ fun TeleDriveApp(vm: TeleDriveViewModel) {
                     Text("Signing out...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+
+        // Optional Post-Reset App Lock Prompt (Not Compulsory)
+        if (showOptionalPinPrompt && authStep == AuthStep.READY && !appLocked) {
+            var settingNewPin by remember { mutableStateOf(false) }
+            var newPin by remember { mutableStateOf("") }
+            var confirmPin by remember { mutableStateOf("") }
+            var pinErr by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { vm.dismissOptionalAppLockPrompt() },
+                title = { Text("Set 6-Digit PIN?", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                text = {
+                    if (!settingNewPin) {
+                        Text("Protect TeleDrive with a PIN.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newPin,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { newPin = it; pinErr = null } },
+                                label = { Text("6-digit PIN") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { confirmPin = it; pinErr = null } },
+                                label = { Text("Confirm PIN") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            pinErr?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (!settingNewPin) {
+                            settingNewPin = true
+                        } else when {
+                            newPin.length != 6 -> pinErr = "Enter 6 digits"
+                            newPin != confirmPin -> pinErr = "PINs do not match"
+                            else -> vm.setAppLockPin(newPin)
+                        }
+                    }) { Text(if (!settingNewPin) "Set PIN" else "Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissOptionalAppLockPrompt() }) { Text("Skip") }
+                }
+            )
         }
 
         // GitHub version.json In-App Update Dialog (7-day limit enforced silently)
@@ -338,7 +414,7 @@ private fun AppUpdateDialog(
                             ) {
                                 Text("What's New", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 release.changelog.forEach { item ->
-                                    Text("✓  $item", style = MaterialTheme.typography.bodySmall)
+                                    Text("âœ“  $item", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -801,9 +877,24 @@ private fun HomeScreen(
                                             Icon(Icons.Rounded.Menu, contentDescription = "Menu", modifier = Modifier.size(16.dp))
                                         }
                                     }
+                                    val activeUploads = transfers.filter { it.isUpload && (it.status == TransferStatus.ACTIVE || it.status == TransferStatus.QUEUED) }
+                                    val uploadTotal = activeUploads.sumOf { it.totalBytes }.coerceAtLeast(1L)
+                                    val uploadDone = activeUploads.sumOf { it.transferredBytes }.coerceAtLeast(0L)
+                                    val uploadPct = if (activeUploads.isNotEmpty()) ((uploadDone * 100L) / uploadTotal).toInt().coerceIn(0, 99) else -1
+
+                                    if (uploadPct >= 0) {
+                                        HeaderUploadRingLogo(progressPct = uploadPct)
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(activeTitle, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("Cloud Drive", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (uploadPct >= 0) "Uploading Â· $uploadPct%" else "Cloud Drive",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (uploadPct >= 0) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (uploadPct >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 
@@ -969,7 +1060,7 @@ private fun HomeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = if (isCancellingBar) "Cancelling..." else "${if (active.isUpload) "↑" else "↓"} ${active.name}",
+                                        text = if (isCancellingBar) "Cancelling..." else "${if (active.isUpload) "â†‘" else "â†“"} ${active.name}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isCancellingBar) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -979,7 +1070,7 @@ private fun HomeScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (!isCancellingBar) {
                                             Text(
-                                                text = "${formatSpeed(active.speedBytesPerSec)} · ${formatBytes(active.transferredBytes)}/${formatBytes(active.totalBytes)}",
+                                                text = "${formatSpeed(active.speedBytesPerSec)} Â· ${formatBytes(active.transferredBytes)}/${formatBytes(active.totalBytes)}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1847,11 +1938,11 @@ private fun CompactFilePopupMenu(
                 }
                 PopupMenuRow(Icons.Rounded.Download, "Download") { onAction("dl") }
                 PopupMenuRow(Icons.Rounded.Star, if (isStarred) "Unstar" else "Star") { onAction("star") }
-                PopupMenuRow(Icons.Rounded.FolderOpen, "Organize  ▸") { subMenu = "organize" }
-                PopupMenuRow(Icons.Rounded.Send, "Telegram  ▸") { subMenu = "telegram" }
+                PopupMenuRow(Icons.Rounded.FolderOpen, "Organize  â–¸") { subMenu = "organize" }
+                PopupMenuRow(Icons.Rounded.Send, "Telegram  â–¸") { subMenu = "telegram" }
                 PopupMenuRow(Icons.Rounded.Info, "Details") { onAction("details") }
                 if (canOpenWith) {
-                    PopupMenuRow(Icons.Rounded.Delete, "Delete  ▸", isDanger = true) { subMenu = "delete" }
+                    PopupMenuRow(Icons.Rounded.Delete, "Delete  â–¸", isDanger = true) { subMenu = "delete" }
                 } else {
                     PopupMenuRow(Icons.Rounded.Delete, "Delete", isDanger = true) { onAction("del") }
                 }
@@ -2136,7 +2227,7 @@ private fun FileListRow(
                         }
                     }
                     Text(
-                        "${formatBytes(file.sizeBytes)} · ${formatDate(file.dateSeconds)}",
+                        "${formatBytes(file.sizeBytes)} Â· ${formatDate(file.dateSeconds)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -2328,5 +2419,289 @@ private fun FileGridCard(
             )
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderUploadRingLogo(progressPct: Int) {
+    val infinite = rememberInfiniteTransition(label = "upload_ring")
+    val spinDeg by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(4500, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "spin"
+    )
+    val stretchPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(1800, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "stretch"
+    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val totalSegs = 12
+            val doneSegs = ((progressPct / 100f) * totalSegs).toInt().coerceIn(1, totalSegs)
+            val strokePx = 2.6.dp.toPx()
+            val pad = strokePx / 2f + 1.dp.toPx()
+            val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
+            val topLeft = Offset(pad, pad)
+            val sweepStatic = (360f / totalSegs) - 10f
+
+            // Static gray track segments
+            for (i in 0 until totalSegs) {
+                val start = -90f + i * (360f / totalSegs) + 5f
+                drawArc(
+                    color = trackColor,
+                    startAngle = start,
+                    sweepAngle = sweepStatic,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
+
+            // Rotating & arc-stretching active segments (fixed outer size)
+            val gapDeg = 6.5f + sin(stretchPhase) * 3.5f
+            val sweepActive = (360f / totalSegs) - gapDeg * 2f
+            rotate(spinDeg) {
+                for (i in 0 until doneSegs) {
+                    val start = -90f + i * (360f / totalSegs) + gapDeg
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = start,
+                        sweepAngle = sweepActive,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+        TeleDriveLogo(modifier = Modifier.size(20.dp), tint = primaryColor)
+    }
+}
+
+@Composable
+private fun AppLockFullScreen(
+    darkMode: Boolean,
+    onToggleThemeAt: (Offset) -> Unit,
+    onCheckPin: (String) -> Boolean,
+    onUnlockSuccess: () -> Unit,
+    onForgotResetAndLogout: () -> Unit
+) {
+    val digits = remember { mutableStateListOf("", "", "", "", "", "") }
+    val focusRequesters = remember { List(6) { FocusRequester() } }
+    var showPin by remember { mutableStateOf(false) }
+    var pinState by remember { mutableStateOf("idle") } // idle | error | success
+    var showForgotDialog by remember { mutableStateOf(false) }
+    val shakeOffset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var themeBtnCenter by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(Unit) {
+        delay(80L)
+        runCatching { focusRequesters[0].requestFocus() }
+    }
+
+    fun triggerPinCheck() {
+        val code = digits.joinToString("")
+        if (code.length != 6) return
+        if (onCheckPin(code)) {
+            pinState = "success"
+            scope.launch {
+                delay(500L)
+                onUnlockSuccess()
+            }
+        } else {
+            pinState = "error"
+            scope.launch {
+                listOf(-12f, 12f, -8f, 8f, 0f).forEach { target ->
+                    shakeOffset.animateTo(target, tween(55))
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TeleDriveLogo(modifier = Modifier.size(22.dp))
+                    Text("TeleDrive", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Surface(
+                    onClick = { onToggleThemeAt(themeBtnCenter) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        themeBtnCenter = Offset(b.center.x, b.center.y)
+                    }
+                ) {
+                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                            contentDescription = "Theme",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.size(76.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        TeleDriveLogo(modifier = Modifier.size(44.dp))
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Enter PIN", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Unlock TeleDrive to continue", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                if (pinState == "error") {
+                    Text(
+                        "Incorrect 6-digit PIN",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEF4444)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.graphicsLayer { translationX = shakeOffset.value }
+                ) {
+                    for (i in 0 until 6) {
+                        val borderColor by animateColorAsState(
+                            targetValue = when (pinState) {
+                                "error" -> Color(0xFFEF4444)
+                                "success" -> Color(0xFF10B981)
+                                else -> if (digits[i].isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            },
+                            animationSpec = tween(220),
+                            label = "pin_border_$i"
+                        )
+                        val boxBg by animateColorAsState(
+                            targetValue = when (pinState) {
+                                "error" -> Color(0xFFEF4444).copy(alpha = 0.12f)
+                                "success" -> Color(0xFF10B981).copy(alpha = 0.14f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            animationSpec = tween(220),
+                            label = "pin_bg_$i"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = boxBg,
+                            border = BorderStroke(2.dp, borderColor),
+                            modifier = Modifier.size(width = 44.dp, height = 50.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                BasicTextField(
+                                    value = if (showPin) digits[i] else if (digits[i].isNotEmpty()) "â—" else "",
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter(Char::isDigit)
+                                        pinState = "idle"
+                                        if (clean.isEmpty()) {
+                                            digits[i] = ""
+                                        } else {
+                                            digits[i] = clean.last().toString()
+                                            if (i < 5) {
+                                                runCatching { focusRequesters[i + 1].requestFocus() }
+                                            } else if (digits.all { it.length == 1 }) {
+                                                triggerPinCheck()
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    textStyle = TextStyle(
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(focusRequesters[i])
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace) {
+                                                pinState = "idle"
+                                                if (digits[i].isNotEmpty()) {
+                                                    digits[i] = ""
+                                                } else if (i > 0) {
+                                                    digits[i - 1] = ""
+                                                    runCatching { focusRequesters[i - 1].requestFocus() }
+                                                }
+                                                true
+                                            } else false
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TextButton(onClick = { showPin = !showPin }) {
+                    Text(if (showPin) "Hide PIN" else "Show PIN", fontSize = 12.sp)
+                }
+
+                TextButton(onClick = { showForgotDialog = true }) {
+                    Text("Forgot PIN?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+
+    if (showForgotDialog) {
+        AlertDialog(
+            onDismissRequest = { showForgotDialog = false },
+            title = { Text("Reset PIN?", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = { Text("Sign out and log in again to reset your PIN.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                Button(onClick = {
+                    showForgotDialog = false
+                    onForgotResetAndLogout()
+                }) { Text("Sign Out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgotDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }

@@ -1,18 +1,24 @@
 package com.teledrive.app.ui
 
 import android.app.Application
+import android.content.ContentUris
+import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.teledrive.app.data.CryptoVault
 import com.teledrive.app.data.OtaState
 import com.teledrive.app.data.OtaUpdater
 import com.teledrive.app.data.SettingsStore
 import com.teledrive.app.data.TelegramRepository
 import com.teledrive.app.model.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class UndoAction(
     val label: String,
@@ -22,6 +28,7 @@ data class UndoAction(
 class TeleDriveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsStore = SettingsStore(application)
+    private val vaultPrefs = application.getSharedPreferences("teledrive_vault", Context.MODE_PRIVATE)
     private val repo = TelegramRepository.getInstance(application)
     private val otaUpdater = OtaUpdater(application)
 
@@ -88,6 +95,20 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
     private val _vaultHasCloudPassword = MutableStateFlow(false)
     val vaultHasCloudPassword: StateFlow<Boolean> = _vaultHasCloudPassword.asStateFlow()
 
+    private val _appLockEnabled = MutableStateFlow(CryptoVault.hasAppLockPin(vaultPrefs))
+    val appLockEnabled: StateFlow<Boolean> = _appLockEnabled.asStateFlow()
+
+    private val _appLocked = MutableStateFlow(CryptoVault.hasAppLockPin(vaultPrefs))
+    val appLocked: StateFlow<Boolean> = _appLocked.asStateFlow()
+
+    private val _showOptionalAppLockPrompt = MutableStateFlow(false)
+    val showOptionalAppLockPrompt: StateFlow<Boolean> = _showOptionalAppLockPrompt.asStateFlow()
+
+    private var appUnlockedInSession = false
+    private var pendingOptionalAppLockAfterLogin = false
+    private var backupMonitorJob: Job? = null
+    private val backupPrefs = application.getSharedPreferences("teledrive_backup_ids", Context.MODE_PRIVATE)
+
     private var activeVaultPassword: String? = null
     private var vaultFailedAttempts: Int = 0
     private var vaultLockoutUntilMs: Long = 0L
@@ -123,6 +144,17 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
                     if (!checkedUpdatesOnLaunch) {
                         checkedUpdatesOnLaunch = true
                         checkForUpdates(silent = true)
+                    }
+                    startBackupMonitorIfNeeded()
+                    viewModelScope.launch {
+                        val hasCloudLock = repo.syncCloudAppLock()
+                        _appLockEnabled.value = hasCloudLock
+                        if (hasCloudLock && !appUnlockedInSession) {
+                            _appLocked.value = true
+                        } else if (!hasCloudLock && pendingOptionalAppLockAfterLogin) {
+                            pendingOptionalAppLockAfterLogin = false
+                            _showOptionalAppLockPrompt.value = true
+                        }
                     }
                 } else if (wasReady) {
                     wasReady = false
@@ -841,6 +873,180 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun dismissOtaUpdate() {
         _otaState.value = OtaState.Idle
+    }
+
+    fun checkAppLockPin(pin: String): Boolean = CryptoVault.verifyAppLockPin(vaultPrefs, pin)
+
+    fun completeAppUnlock() {
+        appUnlockedInSession = true
+        _appLocked.value = false
+    }
+
+    fun verifyAndUnlockApp(pin: String): Boolean {
+        val ok = CryptoVault.verifyAppLockPin(vaultPrefs, pin)
+        if (ok) {
+            appUnlockedInSession = true
+            _appLocked.value = false
+        }
+        return ok
+    }
+
+    fun lockAppNow() {
+        if (_appLockEnabled.value) {
+            appUnlockedInSession = false
+            _appLocked.value = true
+        }
+    }
+
+    fun setAppLockPin(pin: String) {
+        CryptoVault.saveAppLockPin(vaultPrefs, pin)
+        _appLockEnabled.value = true
+        appUnlockedInSession = true
+        _appLocked.value = false
+        _showOptionalAppLockPrompt.value = false
+        val payload = CryptoVault.exportAppLockPinHash(vaultPrefs)
+        viewModelScope.launch {
+            if (payload != null) repo.syncAppLockToCloud(payload)
+        }
+    }
+
+    fun changeAppLockPin(oldPin: String, newPin: String): Boolean {
+        if (!CryptoVault.verifyAppLockPin(vaultPrefs, oldPin)) return false
+        setAppLockPin(newPin)
+        return true
+    }
+
+    fun disableAppLock(oldPin: String): Boolean {
+        if (!CryptoVault.verifyAppLockPin(vaultPrefs, oldPin)) return false
+        CryptoVault.clearAppLockPin(vaultPrefs)
+        _appLockEnabled.value = false
+        _appLocked.value = false
+        appUnlockedInSession = false
+        viewModelScope.launch { repo.syncAppLockToCloud(null) }
+        return true
+    }
+
+    fun forgotAppLockPinAndLogout() {
+        CryptoVault.clearAppLockPin(vaultPrefs)
+        _appLockEnabled.value = false
+        _appLocked.value = false
+        appUnlockedInSession = false
+        pendingOptionalAppLockAfterLogin = true
+        viewModelScope.launch {
+            repo.syncAppLockToCloud(null)
+            logOut()
+        }
+    }
+
+    fun dismissOptionalAppLockPrompt() {
+        _showOptionalAppLockPrompt.value = false
+    }
+
+    fun toggleAutoBackup(enabled: Boolean) {
+        val cur = _settings.value
+        val startedAt = if (enabled && cur.backupStartedAtSec == 0L) System.currentTimeMillis() / 1000L else cur.backupStartedAtSec
+        updateSettings(cur.copy(backupEnabled = enabled, backupStartedAtSec = startedAt))
+        startBackupMonitorIfNeeded()
+    }
+
+    fun toggleBackupFolder(folderName: String) {
+        val cur = _settings.value
+        val next = if (folderName in cur.backupFolders) cur.backupFolders - folderName else cur.backupFolders + folderName
+        updateSettings(cur.copy(backupFolders = next))
+    }
+
+    fun setBackupDestination(chatId: Long) {
+        val cur = _settings.value
+        updateSettings(cur.copy(backupChatId = chatId))
+    }
+
+    fun setBackupNetworkMode(mode: String) {
+        val cur = _settings.value
+        updateSettings(cur.copy(backupNetworkMode = mode))
+    }
+
+    private fun startBackupMonitorIfNeeded() {
+        backupMonitorJob?.cancel()
+        if (!_settings.value.backupEnabled || authStep.value != AuthStep.READY) return
+        backupMonitorJob = viewModelScope.launch {
+            while (true) {
+                val cfg = _settings.value
+                if (!cfg.backupEnabled || authStep.value != AuthStep.READY) break
+                if (cfg.backupFolders.isNotEmpty() && repo.isNetworkAllowedForBackup(cfg.backupNetworkMode)) {
+                    scanNewMediaForBackup(cfg)
+                }
+                delay(15_000L)
+            }
+        }
+    }
+
+    private suspend fun scanNewMediaForBackup(cfg: AppSettings) = withContext(Dispatchers.IO) {
+        val targetChatId = cfg.backupChatId.takeIf { it != 0L }
+            ?: spaces.value.firstOrNull { it.isSavedMessages }?.id
+            ?: spaces.value.firstOrNull()?.id
+            ?: return@withContext
+        val sinceSec = cfg.backupStartedAtSec.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+        val watched = cfg.backupFolders.map { it.lowercase() }.toSet()
+        val backedUp = backupPrefs.getStringSet("done_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val newItems = mutableListOf<PendingUpload>()
+        val newIds = mutableListOf<String>()
+
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to FileType.PHOTO,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to FileType.VIDEO
+        )
+        val resolver = getApplication<Application>().contentResolver
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        )
+
+        for ((uri, fType) in collections) {
+            runCatching {
+                resolver.query(
+                    uri,
+                    projection,
+                    "${MediaStore.MediaColumns.DATE_ADDED} >= ?",
+                    arrayOf(sinceSec.toString()),
+                    "${MediaStore.MediaColumns.DATE_ADDED} ASC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val key = "${fType.name}_$id"
+                        if (key in backedUp) continue
+                        val bucket = cursor.getString(bucketCol)?.lowercase().orEmpty()
+                        if (bucket !in watched) continue
+                        val size = cursor.getLong(sizeCol)
+                        if (size <= 0L) continue
+                        val name = cursor.getString(nameCol) ?: "media_$id"
+                        val itemUri = ContentUris.withAppendedId(uri, id)
+                        newItems.add(PendingUpload(id = key, uri = itemUri, name = name, sizeBytes = size, type = fType))
+                        newIds.add(key)
+                    }
+                }
+            }
+        }
+
+        if (newItems.isNotEmpty()) {
+            backedUp.addAll(newIds)
+            backupPrefs.edit().putStringSet("done_ids", backedUp).apply()
+            repo.enqueueUploads(
+                items = newItems,
+                chatId = targetChatId,
+                description = "",
+                markerTag = cfg.markerTag,
+                originalQuality = cfg.originalQuality,
+                idPrefix = "backup_up_",
+                onValidationError = {}
+            )
+        }
     }
 
     fun installOtaUpdate(apkUrl: String) {

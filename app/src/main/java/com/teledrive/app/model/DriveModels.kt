@@ -69,5 +69,10 @@ data class AppSettings(
     val themePresetId: String = "amethyst",
     val dataSaver: Boolean = false,
     val downloadTreeUri: String = "",
-    val downloadFolderLabel: String = "Downloads/TeleDrive"
+    val downloadFolderLabel: String = "Downloads/TeleDrive",
+    val backupEnabled: Boolean = false,
+    val backupChatId: Long = 0L,
+    val backupNetworkMode: String = "WIFI",
+    val backupFolders: Set<String> = setOf("Camera", "Screenshots"),
+    val backupStartedAtSec: Long = 0L
 )

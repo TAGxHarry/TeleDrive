@@ -880,12 +880,27 @@ class TelegramRepository(private val context: Context) {
         )
     }
 
+    fun isNetworkAllowedForBackup(mode: String): Boolean {
+        if (mode == "NONE") return false
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val hasData = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        return when (mode) {
+            "WIFI" -> hasWifi
+            "DATA" -> hasData && !hasWifi
+            "BOTH" -> hasWifi || hasData
+            else -> false
+        }
+    }
+
     fun enqueueUploads(
         items: List<PendingUpload>,
         chatId: Long,
         description: String,
         markerTag: String,
         originalQuality: Boolean,
+        idPrefix: String = "",
         onValidationError: (String) -> Unit
     ) {
         val oversized = items.firstOrNull { it.sizeBytes >= MAX_UPLOAD_BYTES }
@@ -896,7 +911,7 @@ class TelegramRepository(private val context: Context) {
 
         val newTransfers = mutableListOf<TransferItem>()
         items.forEach { p ->
-            val tid = UUID.randomUUID().toString()
+            val tid = idPrefix + UUID.randomUUID().toString()
             newTransfers.add(
                 TransferItem(
                     id = tid,
@@ -1477,6 +1492,10 @@ class TelegramRepository(private val context: Context) {
                                             if (!vlock.isNullOrBlank()) {
                                                 CryptoVault.importVaultPasswordHash(vPrefs, vlock)
                                             }
+                                            val alock = Regex("""\[alock:([^\]]+)\]""").find(desc)?.groupValues?.getOrNull(1)
+                                            if (!alock.isNullOrBlank()) {
+                                                CryptoVault.importAppLockPinHash(vPrefs, alock)
+                                            }
                                         }
                                         synchronized(ids) {
                                             rem--
@@ -1498,16 +1517,33 @@ class TelegramRepository(private val context: Context) {
         return CryptoVault.hasVaultPassword(vPrefs)
     }
 
-    suspend fun syncVaultPasswordToCloud(payload: String) {
+    private suspend fun updateVaultChannelLocks(vlock: String?, alock: String?) {
         val cid = ensureVaultChannel() ?: return
         val tdClient = client ?: return
+        val parts = mutableListOf("TeleDrive Encrypted Vault #TeleDriveVault")
+        if (!vlock.isNullOrBlank()) parts.add("[vlock:$vlock]")
+        if (!alock.isNullOrBlank()) parts.add("[alock:$alock]")
         suspendCancellableCoroutine<Unit> { cont ->
-            tdClient.send(
-                TdApi.SetChatDescription(cid, "TeleDrive Encrypted Vault #TeleDriveVault [vlock:$payload]")
-            ) {
+            tdClient.send(TdApi.SetChatDescription(cid, parts.joinToString(" "))) {
                 if (cont.isActive) cont.resume(Unit) {}
             }
         }
+    }
+
+    suspend fun syncVaultPasswordToCloud(payload: String) {
+        val vPrefs = context.getSharedPreferences("teledrive_vault", Context.MODE_PRIVATE)
+        updateVaultChannelLocks(vlock = payload, alock = CryptoVault.exportAppLockPinHash(vPrefs))
+    }
+
+    suspend fun syncAppLockToCloud(payload: String?) {
+        val vPrefs = context.getSharedPreferences("teledrive_vault", Context.MODE_PRIVATE)
+        updateVaultChannelLocks(vlock = CryptoVault.exportVaultPasswordHash(vPrefs), alock = payload)
+    }
+
+    suspend fun syncCloudAppLock(): Boolean {
+        syncCloudVaultLock()
+        val vPrefs = context.getSharedPreferences("teledrive_vault", Context.MODE_PRIVATE)
+        return CryptoVault.hasAppLockPin(vPrefs)
     }
 
     suspend fun fetchVaultFiles(password: String): List<DriveFile> {

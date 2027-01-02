@@ -38,7 +38,12 @@ class SettingsStore(context: Context) {
             themePresetId = prefs.getString("theme_preset_id", "amethyst") ?: "amethyst",
             dataSaver = prefs.getBoolean("data_saver", false),
             downloadTreeUri = treeUri,
-            downloadFolderLabel = prefs.getString("download_folder_label", "Downloads/TeleDrive") ?: "Downloads/TeleDrive"
+            downloadFolderLabel = prefs.getString("download_folder_label", "Downloads/TeleDrive") ?: "Downloads/TeleDrive",
+            backupEnabled = prefs.getBoolean("backup_enabled", false),
+            backupChatId = prefs.getLong("backup_chat_id", 0L),
+            backupNetworkMode = prefs.getString("backup_network_mode", "WIFI") ?: "WIFI",
+            backupFolders = prefs.getStringSet("backup_folders", setOf("Camera", "Screenshots")) ?: setOf("Camera", "Screenshots"),
+            backupStartedAtSec = prefs.getLong("backup_started_at_sec", 0L)
         )
     }
 
@@ -55,6 +60,11 @@ class SettingsStore(context: Context) {
             .putBoolean("data_saver", settings.dataSaver)
             .putString("download_tree_uri", CryptoVault.encryptString(settings.downloadTreeUri))
             .putString("download_folder_label", settings.downloadFolderLabel.ifBlank { "Downloads/TeleDrive" })
+            .putBoolean("backup_enabled", settings.backupEnabled)
+            .putLong("backup_chat_id", settings.backupChatId)
+            .putString("backup_network_mode", settings.backupNetworkMode)
+            .putStringSet("backup_folders", settings.backupFolders)
+            .putLong("backup_started_at_sec", settings.backupStartedAtSec)
             .apply()
     }
 }
