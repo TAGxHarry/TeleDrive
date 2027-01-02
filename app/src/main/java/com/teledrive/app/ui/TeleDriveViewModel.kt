@@ -108,6 +108,10 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
     private var pendingOptionalAppLockAfterLogin = false
     private var backupMonitorJob: Job? = null
     private val backupPrefs = application.getSharedPreferences("teledrive_backup_ids", Context.MODE_PRIVATE)
+    private val _backupBatchTotal = MutableStateFlow(0)
+    val backupBatchTotal: StateFlow<Int> = _backupBatchTotal.asStateFlow()
+    private val _backupBatchDone = MutableStateFlow(0)
+    val backupBatchDone: StateFlow<Int> = _backupBatchDone.asStateFlow()
 
     private var activeVaultPassword: String? = null
     private var vaultFailedAttempts: Int = 0
@@ -207,6 +211,15 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
                     adjustTotalCount(-removedCount)
                     cachedSpacePool = emptyList()
                 }
+            }
+        }
+        viewModelScope.launch {
+            repo.completedBackupKeys.collect { key ->
+                val done = backupPrefs.getStringSet("done_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (done.add(key)) {
+                    backupPrefs.edit().putStringSet("done_ids", done).apply()
+                }
+                _backupBatchDone.value += 1
             }
         }
         viewModelScope.launch {
@@ -946,7 +959,13 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
         val cur = _settings.value
         val startedAt = if (enabled && cur.backupStartedAtSec == 0L) System.currentTimeMillis() / 1000L else cur.backupStartedAtSec
         updateSettings(cur.copy(backupEnabled = enabled, backupStartedAtSec = startedAt))
-        startBackupMonitorIfNeeded()
+        if (!enabled) {
+            repo.cancelBackupTransfers(null)
+            _backupBatchTotal.value = 0
+            _backupBatchDone.value = 0
+        } else {
+            startBackupMonitorIfNeeded()
+        }
     }
 
     fun addBackupFolder(folderName: String) {
@@ -964,9 +983,25 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleBackupFolder(folderName: String) {
         val cur = _settings.value
-        val next = if (folderName in cur.backupFolders) cur.backupFolders - folderName else cur.backupFolders + folderName
+        val turningOff = folderName in cur.backupFolders
+        val next = if (turningOff) cur.backupFolders - folderName else cur.backupFolders + folderName
         updateSettings(cur.copy(backupAllFolders = cur.backupAllFolders + folderName, backupFolders = next))
-        startBackupMonitorIfNeeded()
+        if (turningOff) {
+            repo.cancelBackupTransfers(folderName)
+        } else {
+            startBackupMonitorIfNeeded()
+        }
+    }
+
+    fun removeBackupFolder(folderName: String) {
+        val cur = _settings.value
+        updateSettings(
+            cur.copy(
+                backupAllFolders = cur.backupAllFolders - folderName,
+                backupFolders = cur.backupFolders - folderName
+            )
+        )
+        repo.cancelBackupTransfers(folderName)
     }
 
     fun setBackupDestination(chatId: Long) {
@@ -977,6 +1012,13 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
     fun setBackupNetworkMode(mode: String) {
         val cur = _settings.value
         updateSettings(cur.copy(backupNetworkMode = mode))
+        if (!repo.isNetworkAllowedForBackup(mode)) {
+            repo.cancelBackupTransfers(null)
+            _backupBatchTotal.value = 0
+            _backupBatchDone.value = 0
+        } else {
+            startBackupMonitorIfNeeded()
+        }
     }
 
     private fun startBackupMonitorIfNeeded() {
@@ -988,6 +1030,8 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!cfg.backupEnabled || authStep.value != AuthStep.READY) break
                 if (cfg.backupFolders.isNotEmpty() && repo.isNetworkAllowedForBackup(cfg.backupNetworkMode)) {
                     scanNewMediaForBackup(cfg)
+                } else {
+                    repo.cancelBackupTransfers(null)
                 }
                 delay(15_000L)
             }
@@ -1000,9 +1044,13 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
             ?: spaces.value.firstOrNull()?.id
             ?: return@withContext
         val watched = cfg.backupFolders.map { it.lowercase() }.toSet()
-        val backedUp = backupPrefs.getStringSet("done_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val backedUp = backupPrefs.getStringSet("done_ids", emptySet()) ?: emptySet()
+        val inFlightKeys = repo.transfers.value
+            .filter { it.isUpload && it.id.startsWith("backup_up_") }
+            .map { it.id.substringAfter("|", "") }
+            .filter { it.isNotEmpty() }
+            .toSet()
         val newItems = mutableListOf<PendingUpload>()
-        val newIds = mutableListOf<String>()
 
         val collections = listOf(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI to FileType.PHOTO,
@@ -1033,23 +1081,29 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val key = "${fType.name}_$id"
-                        if (key in backedUp) continue
+                        if (key in backedUp || key in inFlightKeys) continue
                         val bucket = cursor.getString(bucketCol)?.lowercase().orEmpty()
                         if (bucket !in watched) continue
                         val size = cursor.getLong(sizeCol)
                         if (size <= 0L) continue
                         val name = cursor.getString(nameCol) ?: "media_$id"
                         val itemUri = ContentUris.withAppendedId(uri, id)
-                        newItems.add(PendingUpload(id = key, uri = itemUri, name = name, sizeBytes = size, type = fType))
-                        newIds.add(key)
+                        val safeFolder = bucket.replace("|", "_")
+                        newItems.add(PendingUpload(id = "backup_up_${safeFolder}|$key", uri = itemUri, name = name, sizeBytes = size, type = fType))
                     }
                 }
             }
         }
 
+        val remainingCount = inFlightKeys.size + newItems.size
+        if (remainingCount == 0) {
+            _backupBatchDone.value = 0
+            _backupBatchTotal.value = 0
+        } else {
+            _backupBatchTotal.value = _backupBatchDone.value + remainingCount
+        }
+
         if (newItems.isNotEmpty()) {
-            backedUp.addAll(newIds)
-            backupPrefs.edit().putStringSet("done_ids", backedUp).apply()
             repo.enqueueUploads(
                 items = newItems,
                 chatId = targetChatId,

@@ -107,6 +107,9 @@ class TelegramRepository(private val context: Context) {
     private val _refreshSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val refreshSignal: SharedFlow<Unit> = _refreshSignal.asSharedFlow()
 
+    private val _completedBackupKeys = MutableSharedFlow<String>(extraBufferCapacity = 256)
+    val completedBackupKeys: SharedFlow<String> = _completedBackupKeys.asSharedFlow()
+
     private val _downloadedFilePaths = MutableSharedFlow<Pair<Int, String>>(extraBufferCapacity = 16)
     val downloadedFilePaths: SharedFlow<Pair<Int, String>> = _downloadedFilePaths.asSharedFlow()
 
@@ -911,8 +914,9 @@ class TelegramRepository(private val context: Context) {
         }
 
         val newTransfers = items.map { p ->
+            val tid = if (p.id.startsWith("backup_up_")) p.id else (idPrefix + UUID.randomUUID().toString())
             TransferItem(
-                id = idPrefix + UUID.randomUUID().toString(),
+                id = tid,
                 fileId = 0,
                 name = p.name,
                 isUpload = true,
@@ -1194,6 +1198,10 @@ class TelegramRepository(private val context: Context) {
             it.isUpload && (it.messageId == oldMessageId || it.messageId == finalMsg.id)
         }
         if (matching != null) {
+            if (matching.id.startsWith("backup_up_")) {
+                val key = matching.id.substringAfter("|", "")
+                if (key.isNotEmpty()) _completedBackupKeys.tryEmit(key)
+            }
             cleanupUploadTemp(matching.id)
             removeTransfer(matching.id)
         }
@@ -1371,6 +1379,32 @@ class TelegramRepository(private val context: Context) {
             pendingDownloadNames.remove(transfer.fileId)
         }
         removeTransfer(transfer.id)
+        processUploadQueue()
+    }
+
+    fun cancelBackupTransfers(folderName: String? = null) {
+        val prefix = if (folderName.isNullOrBlank()) "backup_up_" else "backup_up_${folderName.trim().lowercase()}|"
+        val matching = _transfers.value.filter { it.isUpload && it.id.startsWith(prefix) }
+        if (matching.isEmpty()) return
+        val matchIds = matching.map { it.id }.toSet()
+        val iter = uploadQueue.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().transferId in matchIds) iter.remove()
+        }
+        matching.forEach { t ->
+            cancelledTransferIds.add(t.id)
+            pausedTransferIds.remove(t.id)
+            pausedUploadTasks.remove(t.id)
+            activeUploadTaskMap.remove(t.id)
+            if (t.status == TransferStatus.ACTIVE) {
+                if (t.fileId != 0) client?.send(TdApi.CancelPreliminaryUploadFile(t.fileId)) {}
+                if (t.chatId != 0L && t.messageId != 0L) {
+                    client?.send(TdApi.DeleteMessages(t.chatId, longArrayOf(t.messageId), true)) {}
+                }
+                cleanupUploadTemp(t.id)
+            }
+        }
+        _transfers.update { list -> list.filterNot { it.id in matchIds } }
         processUploadQueue()
     }
 

@@ -116,19 +116,17 @@ class TransferForegroundService : Service() {
             ((active.transferredBytes * 100L) / active.totalBytes).toInt().coerceIn(0, 100)
         } else 0
         val arrow = if (active.isUpload) "Uploading" else "Downloading"
-        val title = if (transfers.size > 1) {
-            "$arrow ${transfers.size} files · ${active.name}"
-        } else {
-            "$arrow · ${active.name}"
-        }
+        val title = "$arrow · ${active.name}"
         val leftBytes = (active.totalBytes - active.transferredBytes).coerceAtLeast(0L)
+        val remainingFiles = (transfers.size - 1).coerceAtLeast(0)
+        val filesLeftSuffix = if (remainingFiles > 0) " · $remainingFiles left" else ""
         val detail = if (active.status == TransferStatus.QUEUED) {
-            "Queued · ${formatBytes(active.totalBytes)} left"
+            "Queued · ${formatBytes(active.totalBytes)}$filesLeftSuffix"
         } else {
-            "$pct% · ${formatBytes(active.transferredBytes)} done · ${formatBytes(leftBytes)} left · ${formatSpeed(active.speedBytesPerSec)}"
+            "$pct% · ${formatBytes(active.transferredBytes)} done · ${formatBytes(leftBytes)} left$filesLeftSuffix"
         }
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(detail)
@@ -138,19 +136,7 @@ class TransferForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setContentIntent(pi)
-
-        if (transfers.size > 1) {
-            val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
-            transfers.take(5).forEach { item ->
-                val p = if (item.totalBytes > 0L) ((item.transferredBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100) else 0
-                val rem = (item.totalBytes - item.transferredBytes).coerceAtLeast(0L)
-                val tag = if (item.isUpload) "↑" else "↓"
-                val st = if (item.status == TransferStatus.QUEUED) "Queued · ${formatBytes(item.totalBytes)}" else "$p% · ${formatBytes(item.transferredBytes)} done · ${formatBytes(rem)} left"
-                inbox.addLine("$tag ${item.name} · $st")
-            }
-            builder.setStyle(inbox)
-        }
-        return builder.build()
+            .build()
     }
 
     private fun ensureChannel() {

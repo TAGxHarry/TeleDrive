@@ -1,14 +1,14 @@
 {
-  "versionCode": 6,
-  "versionName": "1.5",
+  "versionCode": 7,
+  "versionName": "1.6",
   "graceDays": 7,
   "forceUpdate": false,
-  "apkUrl": "https://github.com/TAGxHarry/TeleDrive/releases/latest/download/TeleDrive-v1.5.apk",
+  "apkUrl": "https://github.com/TAGxHarry/TeleDrive/releases/latest/download/TeleDrive-v1.6.apk",
   "changelog": [
-    "Consistent Dark & Light theme on Check Update dialog",
-    "Auto Backup uploads existing & new photos/videos once + Android 14+ limited media support",
-    "Preserved original file timestamps after Move/Copy",
-    "Elevated 3-dot file menu with drop shadow and clean submenu arrows",
-    "Fixed upload pause/resume, WakeLock lifecycle, video streaming timeout, and notification progress"
+    "Remove button for selected Auto Backup folders",
+    "Google Photos-style Auto Backup: only completed uploads are marked done; paused/cancelled files resume automatically",
+    "Per-folder backup toggle & cancel (other folders keep running)",
+    "Overall batch percentage on main header during Auto Backup (normal progress for manual uploads)",
+    "Clean notification showing current file, percentage, done/left MB, and remaining files count"
   ]
 }

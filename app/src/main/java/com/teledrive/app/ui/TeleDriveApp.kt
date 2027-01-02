@@ -890,10 +890,26 @@ private fun HomeScreen(
                                             Icon(Icons.Rounded.Menu, contentDescription = "Menu", modifier = Modifier.size(16.dp))
                                         }
                                     }
+                                    val backupDone by vm.backupBatchDone.collectAsState()
+                                    val backupTotal by vm.backupBatchTotal.collectAsState()
                                     val activeUploads = transfers.filter { it.isUpload && (it.status == TransferStatus.ACTIVE || it.status == TransferStatus.QUEUED) }
-                                    val uploadTotal = activeUploads.sumOf { it.totalBytes }.coerceAtLeast(1L)
-                                    val uploadDone = activeUploads.sumOf { it.transferredBytes }.coerceAtLeast(0L)
-                                    val uploadPct = if (activeUploads.isNotEmpty()) ((uploadDone * 100L) / uploadTotal).toInt().coerceIn(0, 99) else -1
+                                    val manualUploads = activeUploads.filter { !it.id.startsWith("backup_up_") }
+                                    val uploadPct = when {
+                                        manualUploads.isNotEmpty() -> {
+                                            val uploadTotal = manualUploads.sumOf { it.totalBytes }.coerceAtLeast(1L)
+                                            val uploadDone = manualUploads.sumOf { it.transferredBytes }.coerceAtLeast(0L)
+                                            ((uploadDone * 100L) / uploadTotal).toInt().coerceIn(0, 99)
+                                        }
+                                        activeUploads.isNotEmpty() && backupTotal > 0 -> {
+                                            ((backupDone * 100L) / backupTotal.coerceAtLeast(1)).toInt().coerceIn(0, 99)
+                                        }
+                                        activeUploads.isNotEmpty() -> {
+                                            val uploadTotal = activeUploads.sumOf { it.totalBytes }.coerceAtLeast(1L)
+                                            val uploadDone = activeUploads.sumOf { it.transferredBytes }.coerceAtLeast(0L)
+                                            ((uploadDone * 100L) / uploadTotal).toInt().coerceIn(0, 99)
+                                        }
+                                        else -> -1
+                                    }
 
                                     if (uploadPct >= 0) {
                                         HeaderUploadRingLogo(progressPct = uploadPct)

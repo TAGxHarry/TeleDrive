@@ -1041,7 +1041,8 @@ fun SettingsScreen(
             onSelectDestination = { vm.setBackupDestination(it) },
             onSelectNetwork = { vm.setBackupNetworkMode(it) },
             onAddFolder = { vm.addBackupFolder(it) },
-            onToggleFolder = { vm.toggleBackupFolder(it) }
+            onToggleFolder = { vm.toggleBackupFolder(it) },
+            onRemoveFolder = { vm.removeBackupFolder(it) }
         )
         return
     }
@@ -3770,7 +3771,8 @@ private fun BackupSettingsScreen(
     onSelectDestination: (Long) -> Unit,
     onSelectNetwork: (String) -> Unit,
     onAddFolder: (String) -> Unit,
-    onToggleFolder: (String) -> Unit
+    onToggleFolder: (String) -> Unit,
+    onRemoveFolder: (String) -> Unit
 ) {
     val context = LocalContext.current
     val backupFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
@@ -3977,13 +3979,50 @@ private fun BackupSettingsScreen(
                     } else {
                         folders.forEachIndexed { idx, name ->
                             val enabled = name in settings.backupFolders
-                            SettingsToggleRow(
-                                icon = Icons.Rounded.Folder,
-                                title = name,
-                                subtitle = if (enabled) "New photos & videos" else "Off",
-                                checked = enabled,
-                                onCheckedChange = { onToggleFolder(name) }
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleFolder(name) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    SettingsBadgeIcon(Icons.Rounded.Folder)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text(if (enabled) "Auto backup on" else "Off", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = { onRemoveFolder(name) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove folder",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = enabled,
+                                        onCheckedChange = { onToggleFolder(name) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    )
+                                }
+                            }
                             if (idx < folders.lastIndex) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                             }
