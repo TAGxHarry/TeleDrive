@@ -2655,7 +2655,7 @@ fun TransfersSheet(
                                                     )
                                                 }
                                             }
-                                            if (!t.isUpload && (t.status == TransferStatus.ACTIVE || t.status == TransferStatus.PAUSED)) {
+                                            if (t.status == TransferStatus.ACTIVE || t.status == TransferStatus.PAUSED) {
                                                 IconButton(
                                                     onClick = {
                                                         if (t.status == TransferStatus.ACTIVE) onPause(t) else onResume(t)
@@ -2973,11 +2973,39 @@ fun VaultSheetDialog(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Text(
-                                                text = "${(pct * 100).toInt()}% · ${formatSpeed(vt.speedBytesPerSec)}",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                if (vt.status == TransferStatus.PAUSED) {
+                                                    Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)) {
+                                                        Text("PAUSED", fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = "${(pct * 100).toInt()}% · ${formatSpeed(vt.speedBytesPerSec)}",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                if (vt.status == TransferStatus.ACTIVE || vt.status == TransferStatus.PAUSED) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (vt.status == TransferStatus.ACTIVE) vm.pauseTransfer(vt) else vm.resumeTransfer(vt)
+                                                        },
+                                                        modifier = Modifier.size(22.dp)
+                                                    ) {
+                                                        Icon(
+                                                            if (vt.status == TransferStatus.ACTIVE) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                            contentDescription = if (vt.status == TransferStatus.ACTIVE) "Pause" else "Resume",
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { vm.cancelTransfer(vt) },
+                                                    modifier = Modifier.size(22.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(14.dp))
+                                                }
+                                            }
                                         }
                                         LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(3.dp)))
                                     }

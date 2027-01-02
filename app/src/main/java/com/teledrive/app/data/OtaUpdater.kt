@@ -13,9 +13,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class OtaReleaseInfo(
+    val versionCode: Int,
     val versionName: String,
     val apkUrl: String,
-    val notes: String
+    val notes: String,
+    val changelog: List<String> = emptyList(),
+    val isCompulsory: Boolean = false
 )
 
 sealed class OtaState {
@@ -29,14 +32,13 @@ sealed class OtaState {
 
 class OtaUpdater(private val context: Context) {
 
-    suspend fun checkForUpdate(githubRepoOrUrl: String): OtaState = withContext(Dispatchers.IO) {
-        val raw = githubRepoOrUrl.trim()
-        if (raw.isBlank()) {
-            return@withContext OtaState.Error("Set GitHub repo (e.g. user/TeleDrive) or update JSON URL")
+    suspend fun checkForUpdate(githubRepoOrUrl: String, silentIfCurrentOrError: Boolean = false): OtaState = withContext(Dispatchers.IO) {
+        val raw = githubRepoOrUrl.trim().ifBlank {
+            "https://raw.githubusercontent.com/TAGxHarry/TeleDrive/main/version.json"
         }
 
         if (raw.startsWith("http://", ignoreCase = true)) {
-            return@withContext OtaState.Error("HTTPS is required for update URLs")
+            return@withContext if (silentIfCurrentOrError) OtaState.Idle else OtaState.Error("HTTPS is required for update URLs")
         }
         val apiUrl = if (raw.startsWith("https://", ignoreCase = true)) {
             raw
@@ -50,20 +52,29 @@ class OtaUpdater(private val context: Context) {
                 requestMethod = "GET"
                 connectTimeout = 10000
                 readTimeout = 10000
-                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "TeleDrive-Android")
             }
 
             if (conn.responseCode !in 200..299) {
-                return@withContext OtaState.Error("HTTP ${conn.responseCode}")
+                return@withContext if (silentIfCurrentOrError) OtaState.Idle else OtaState.Error("HTTP ${conn.responseCode}")
             }
 
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
-            val remoteTag = json.optString("tag_name", json.optString("version", "")).removePrefix("v").trim()
-            val notes = json.optString("body", json.optString("notes", ""))
 
-            var apkUrl = json.optString("apk_url", "")
+            // Support version.json format (versionCode + versionName + graceDays + forceUpdate + apkUrl + changelog)
+            val remoteCode = json.optInt("versionCode", 0)
+            val remoteTag = json.optString(
+                "versionName",
+                json.optString("tag_name", json.optString("version", ""))
+            ).removePrefix("v").trim()
+            val notes = json.optString("body", json.optString("notes", ""))
+            val changelog = json.optJSONArray("changelog")?.let { arr ->
+                List(arr.length()) { i -> arr.optString(i).trim() }.filter { it.isNotBlank() }
+            } ?: notes.lines().map { it.trim() }.filter { it.isNotBlank() }
+
+            var apkUrl = json.optString("apkUrl", json.optString("apk_url", ""))
             if (apkUrl.isBlank() && json.has("assets")) {
                 val assets = json.getJSONArray("assets")
                 for (i in 0 until assets.length()) {
@@ -77,19 +88,48 @@ class OtaUpdater(private val context: Context) {
             }
 
             if (remoteTag.isBlank() || apkUrl.isBlank()) {
-                return@withContext OtaState.Error("No APK asset found in release")
+                return@withContext if (silentIfCurrentOrError) OtaState.Idle else OtaState.Error("No APK asset found in release")
             }
             if (!apkUrl.startsWith("https://", ignoreCase = true)) {
-                return@withContext OtaState.Error("Insecure APK download URL (HTTPS required)")
+                return@withContext if (silentIfCurrentOrError) OtaState.Idle else OtaState.Error("Insecure APK download URL (HTTPS required)")
             }
 
-            if (isNewerVersion(remoteTag, BuildConfig.VERSION_NAME)) {
-                OtaState.UpdateAvailable(OtaReleaseInfo(remoteTag, apkUrl, notes))
+            val hasUpdate = if (remoteCode > 0) {
+                remoteCode > BuildConfig.VERSION_CODE
             } else {
-                OtaState.UpToDate(BuildConfig.VERSION_NAME)
+                isNewerVersion(remoteTag, BuildConfig.VERSION_NAME)
+            }
+
+            if (hasUpdate) {
+                val trackKey = if (remoteCode > 0) "first_seen_code_$remoteCode" else "first_seen_ver_$remoteTag"
+                val graceDays = json.optInt("graceDays", 7).coerceAtLeast(1)
+                val forceUpdate = json.optBoolean("forceUpdate", false)
+                val prefs = context.getSharedPreferences("teledrive_update_prefs", Context.MODE_PRIVATE)
+                val now = System.currentTimeMillis()
+                val firstSeen = prefs.getLong(trackKey, 0L).let { saved ->
+                    if (saved == 0L) {
+                        prefs.edit().putLong(trackKey, now).apply()
+                        now
+                    } else saved
+                }
+                val daysPassed = (now - firstSeen) / (24L * 60L * 60L * 1000L)
+                val compulsory = forceUpdate || daysPassed >= graceDays
+
+                OtaState.UpdateAvailable(
+                    OtaReleaseInfo(
+                        versionCode = remoteCode,
+                        versionName = remoteTag,
+                        apkUrl = apkUrl,
+                        notes = notes,
+                        changelog = changelog,
+                        isCompulsory = compulsory
+                    )
+                )
+            } else {
+                if (silentIfCurrentOrError) OtaState.Idle else OtaState.UpToDate(BuildConfig.VERSION_NAME)
             }
         } catch (e: Exception) {
-            OtaState.Error(e.message ?: "Update check failed")
+            if (silentIfCurrentOrError) OtaState.Idle else OtaState.Error(e.message ?: "Update check failed")
         } finally {
             conn?.disconnect()
         }

@@ -1,0 +1,13 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1",
+  "graceDays": 7,
+  "forceUpdate": false,
+  "apkUrl": "https://github.com/TAGxHarry/TeleDrive/releases/latest/download/TeleDrive-v1.1.apk",
+  "changelog": [
+    "Folder name badge shown below every file",
+    "Personal space renamed to My Space",
+    "Pause, Resume & Cancel added for Private Vault and uploads/downloads",
+    "Automatic GitHub version.json update checker"
+  ]
+}

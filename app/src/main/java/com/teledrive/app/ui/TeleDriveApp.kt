@@ -84,7 +84,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
+import com.teledrive.app.data.OtaReleaseInfo
+import com.teledrive.app.data.OtaState
 import com.teledrive.app.model.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 @Composable
@@ -115,6 +119,7 @@ fun TeleDriveLogo(modifier: Modifier = Modifier, tint: Color = MaterialTheme.col
 fun TeleDriveApp(vm: TeleDriveViewModel) {
     val authStep by vm.authStep.collectAsState()
     val isLoggingOut by vm.isLoggingOut.collectAsState()
+    val otaState by vm.otaState.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
 
     val rootView = LocalView.current
@@ -225,6 +230,140 @@ fun TeleDriveApp(vm: TeleDriveViewModel) {
                     TeleDriveLogo(modifier = Modifier.size(48.dp))
                     CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                     Text("Signing out...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // GitHub version.json In-App Update Dialog (7-day limit enforced silently)
+        when (val st = otaState) {
+            is OtaState.UpdateAvailable -> {
+                AppUpdateDialog(
+                    release = st.release,
+                    downloadProgress = null,
+                    onLater = { vm.dismissOtaUpdate() },
+                    onUpdateNow = { vm.installOtaUpdate(st.release.apkUrl) }
+                )
+            }
+            is OtaState.Downloading -> {
+                AppUpdateDialog(
+                    release = OtaReleaseInfo(0, "Updating", "", "", emptyList(), isCompulsory = true),
+                    downloadProgress = st.progress,
+                    onLater = {},
+                    onUpdateNow = {}
+                )
+            }
+            else -> {}
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    release: OtaReleaseInfo,
+    downloadProgress: Float?,
+    onLater: () -> Unit,
+    onUpdateNow: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = { if (!release.isCompulsory && downloadProgress == null) onLater() },
+        properties = DialogProperties(
+            dismissOnBackPress = !release.isCompulsory && downloadProgress == null,
+            dismissOnClickOutside = !release.isCompulsory && downloadProgress == null
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            TeleDriveLogo(modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                "NEW UPDATE",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            if (downloadProgress != null) "Downloading Update..." else "TeleDrive v${release.versionName}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (downloadProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        "${(downloadProgress * 100).toInt()}%",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    if (release.changelog.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("What's New", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                release.changelog.forEach { item ->
+                                    Text("✓  $item", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!release.isCompulsory) {
+                            OutlinedButton(
+                                onClick = onLater,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Later")
+                            }
+                        }
+                        Button(
+                            onClick = onUpdateNow,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Update Now")
+                        }
+                    }
                 }
             }
         }
@@ -1365,6 +1504,7 @@ private fun HomeScreen(
                                     ) {
                                         FileListRow(
                                             file = file,
+                                            folderName = spaces.firstOrNull { it.id == file.chatId }?.title ?: "My Space",
                                             isDownloaded = downloadFolderFiles[com.teledrive.app.data.CryptoVault.sanitizeFileName(file.name)] != null,
                                             isJustNow = (nowSeconds - file.dateSeconds) in 0L..240L,
                                             selectionMode = selectedKeys.isNotEmpty(),
@@ -1865,6 +2005,7 @@ private fun BatchIconAction(
 @Composable
 private fun FileListRow(
     file: DriveFile,
+    folderName: String,
     isDownloaded: Boolean,
     isJustNow: Boolean,
     selectionMode: Boolean,
@@ -1969,6 +2110,31 @@ private fun FileListRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                folderName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Text(
                         "${formatBytes(file.sizeBytes)} · ${formatDate(file.dateSeconds)}",
                         style = MaterialTheme.typography.labelSmall,

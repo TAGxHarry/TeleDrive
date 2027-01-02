@@ -116,9 +116,14 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             var wasReady = false
+            var checkedUpdatesOnLaunch = false
             repo.authStep.collect { step ->
                 if (step == AuthStep.READY) {
                     wasReady = true
+                    if (!checkedUpdatesOnLaunch) {
+                        checkedUpdatesOnLaunch = true
+                        checkForUpdates(silent = true)
+                    }
                 } else if (wasReady) {
                     wasReady = false
                     filesLoadJob?.cancel()
@@ -827,11 +832,15 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearCache() = repo.clearCache()
 
-    fun checkForUpdates() {
+    fun checkForUpdates(silent: Boolean = false) {
         viewModelScope.launch {
-            _otaState.value = OtaState.Checking
-            _otaState.value = otaUpdater.checkForUpdate(_settings.value.otaRepoOrUrl)
+            if (!silent) _otaState.value = OtaState.Checking
+            _otaState.value = otaUpdater.checkForUpdate(_settings.value.otaRepoOrUrl, silentIfCurrentOrError = silent)
         }
+    }
+
+    fun dismissOtaUpdate() {
+        _otaState.value = OtaState.Idle
     }
 
     fun installOtaUpdate(apkUrl: String) {

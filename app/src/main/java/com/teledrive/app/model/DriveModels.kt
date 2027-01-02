@@ -65,7 +65,7 @@ data class AppSettings(
     val originalQuality: Boolean = true,
     val customApiId: String = "",
     val customApiHash: String = "",
-    val otaRepoOrUrl: String = "",
+    val otaRepoOrUrl: String = "https://raw.githubusercontent.com/TAGxHarry/TeleDrive/main/version.json",
     val themePresetId: String = "amethyst",
     val dataSaver: Boolean = false,
     val downloadTreeUri: String = "",

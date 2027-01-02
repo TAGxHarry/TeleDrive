@@ -122,6 +122,10 @@ class TelegramRepository(private val context: Context) {
     private val pendingDownloadNames = ConcurrentHashMap<Int, String>()
     private val uploadQueue = ConcurrentLinkedQueue<QueuedUploadTask>()
     private val cancelledTransferIds = ConcurrentHashMap.newKeySet<String>()
+    private val pausedTransferIds = ConcurrentHashMap.newKeySet<String>()
+    private val activeUploadTaskMap = ConcurrentHashMap<String, QueuedUploadTask>()
+    private val pausedUploadTasks = ConcurrentHashMap<String, QueuedUploadTask>()
+    private val pausedVaultUploadPayloads = ConcurrentHashMap<String, Triple<Long, File, String>>()
     private val activeUploadTempFiles = ConcurrentHashMap<String, File>()
     private val activeUploadThumbFiles = ConcurrentHashMap<String, File>()
     private val activeThumbDownloads = ConcurrentHashMap.newKeySet<Int>()
@@ -506,7 +510,7 @@ class TelegramRepository(private val context: Context) {
         val tdClient = client ?: return
         tdClient.send(TdApi.CreatePrivateChat(myUserId, false)) { savedRes ->
             if (savedRes is TdApi.Chat) {
-                loaded.add(DriveSpace(savedRes.id, "Saved Messages", isSavedMessages = true))
+                loaded.add(DriveSpace(savedRes.id, "My Space", isSavedMessages = true))
             }
             loadChatsLoop(tdClient, attemptsLeft = 4) {
                 tdClient.send(TdApi.GetChats(TdApi.ChatListMain(), 200)) { chatsRes ->
@@ -934,6 +938,7 @@ class TelegramRepository(private val context: Context) {
             }
             val stillQueued = _transfers.value.any { it.id == next.transferId && it.status == TransferStatus.QUEUED }
             if (stillQueued) {
+                activeUploadTaskMap[next.transferId] = next
                 startQueuedUpload(next)
                 break
             }
@@ -1229,20 +1234,68 @@ class TelegramRepository(private val context: Context) {
     }
 
     fun pauseTransfer(transfer: TransferItem) {
-        if (transfer.isUpload || transfer.status != TransferStatus.ACTIVE) return
-        client?.send(TdApi.CancelDownloadFile(transfer.fileId, false)) {}
-        _transfers.update { list ->
-            list.map {
-                if (it.id == transfer.id) it.copy(status = TransferStatus.PAUSED, speedBytesPerSec = 0L) else it
+        if (transfer.status != TransferStatus.ACTIVE && transfer.status != TransferStatus.QUEUED) return
+        pausedTransferIds.add(transfer.id)
+        if (transfer.isUpload) {
+            if (transfer.fileId != 0) client?.send(TdApi.CancelPreliminaryUploadFile(transfer.fileId)) {}
+            if (transfer.chatId != 0L && transfer.messageId != 0L) {
+                client?.send(TdApi.DeleteMessages(transfer.chatId, longArrayOf(transfer.messageId), true)) {}
+            }
+            activeUploadTaskMap.remove(transfer.id)?.let { pausedUploadTasks[transfer.id] = it }
+            _transfers.update { list ->
+                list.map {
+                    if (it.id == transfer.id) it.copy(status = TransferStatus.PAUSED, speedBytesPerSec = 0L) else it
+                }
+            }
+            processUploadQueue()
+        } else {
+            client?.send(TdApi.CancelDownloadFile(transfer.fileId, false)) {}
+            _transfers.update { list ->
+                list.map {
+                    if (it.id == transfer.id) it.copy(status = TransferStatus.PAUSED, speedBytesPerSec = 0L) else it
+                }
             }
         }
     }
 
     fun resumeTransfer(transfer: TransferItem) {
-        if (transfer.isUpload || transfer.status != TransferStatus.PAUSED) return
+        if (transfer.status != TransferStatus.PAUSED) return
+        pausedTransferIds.remove(transfer.id)
+        if (transfer.isUpload) {
+            val vaultPayload = pausedVaultUploadPayloads.remove(transfer.id)
+            if (vaultPayload != null) {
+                val (cid, tempEnc, captionText) = vaultPayload
+                _transfers.update { list ->
+                    list.map { if (it.id == transfer.id) it.copy(status = TransferStatus.ACTIVE) else it }
+                }
+                val content = TdApi.InputMessageDocument(
+                    TdApi.InputDocument(TdApi.InputFileLocal(tempEnc.absolutePath), null, false),
+                    TdApi.FormattedText(captionText, emptyArray())
+                )
+                client?.send(TdApi.SendMessage(cid, null, null, null, null, content)) { res ->
+                    if (res is TdApi.Message) {
+                        val fid = extractFileIdFromMessage(res)
+                        _transfers.update { list ->
+                            list.map { t -> if (t.id == transfer.id) t.copy(fileId = fid, messageId = res.id) else t }
+                        }
+                    }
+                }
+                return
+            }
+            val queued = pausedUploadTasks.remove(transfer.id)
+            if (queued != null) {
+                _transfers.update { list ->
+                    list.map { if (it.id == transfer.id) it.copy(status = TransferStatus.QUEUED, transferredBytes = 0L) else it }
+                }
+                uploadQueue.add(queued)
+                processUploadQueue()
+            }
+            return
+        }
         _transfers.update { list ->
             list.map { if (it.id == transfer.id) it.copy(status = TransferStatus.ACTIVE) else it }
         }
+        if (transfer.id.startsWith("vault_dl_")) return
         client?.send(TdApi.DownloadFile(transfer.fileId, 32, 0L, 0L, false)) { res ->
             if (res is TdApi.File && res.local.isDownloadingCompleted) {
                 val destName = pendingDownloadNames.remove(transfer.fileId) ?: transfer.name
@@ -1269,6 +1322,10 @@ class TelegramRepository(private val context: Context) {
 
     fun cancelTransfer(transfer: TransferItem) {
         cancelledTransferIds.add(transfer.id)
+        pausedTransferIds.remove(transfer.id)
+        pausedUploadTasks.remove(transfer.id)
+        activeUploadTaskMap.remove(transfer.id)
+        pausedVaultUploadPayloads.remove(transfer.id)?.second?.let { runCatching { it.delete() } }
         if (transfer.status == TransferStatus.QUEUED) {
             removeTransfer(transfer.id)
             return
@@ -1512,6 +1569,7 @@ class TelegramRepository(private val context: Context) {
 
                 val encName = CryptoVault.encryptVaultString(safeName, password)
                 val captionText = "[vname:$encName] #TeleDriveVault"
+                pausedVaultUploadPayloads[transferId] = Triple(cid, tempEnc, captionText)
                 val content = TdApi.InputMessageDocument(
                     TdApi.InputDocument(TdApi.InputFileLocal(tempEnc.absolutePath), null, false),
                     TdApi.FormattedText(captionText, emptyArray())
@@ -1530,18 +1588,19 @@ class TelegramRepository(private val context: Context) {
                     }
                 }
                 if (sentMsg != null) {
-                    // Wait briefly for upload completion if still uploading
-                    for (waitIdx in 0..600) {
-                        val msgState = sentMsg.sendingState
-                        val stillSending = _transfers.value.any { it.id == transferId }
-                        if (!stillSending || msgState == null) break
+                    // Wait for upload completion (including while paused/resumed)
+                    for (waitIdx in 0..3600) {
+                        if (cancelledTransferIds.contains(transferId)) break
+                        val cur = _transfers.value.firstOrNull { it.id == transferId } ?: break
+                        if (cur.status != TransferStatus.PAUSED && sentMsg.sendingState == null) break
                         delay(250L)
                     }
-                    uploaded++
+                    if (!cancelledTransferIds.contains(transferId)) uploaded++
                 }
             } catch (_: Throwable) {
                 tempEnc.delete()
             } finally {
+                pausedVaultUploadPayloads.remove(transferId)
                 removeTransfer(transferId)
                 runCatching { tempEnc.delete() }
             }
@@ -1571,16 +1630,30 @@ class TelegramRepository(private val context: Context) {
             )
             _transfers.update { listOf(dlItem) + it }
             try {
-                suspendCancellableCoroutine<String?> { cont ->
-                    tdClient.send(TdApi.DownloadFile(file.fileId, 32, 0L, 0L, true)) { res ->
-                        if (res is TdApi.File && res.local.isDownloadingCompleted && res.local.path.isNotBlank()) {
-                            if (cont.isActive) cont.resume(res.local.path) {}
-                        } else {
-                            if (cont.isActive) cont.resume(null) {}
+                var downloadedPath: String? = null
+                while (!cancelledTransferIds.contains(transferId)) {
+                    while (pausedTransferIds.contains(transferId) && !cancelledTransferIds.contains(transferId)) {
+                        delay(250L)
+                    }
+                    if (cancelledTransferIds.contains(transferId)) break
+                    val attemptPath = suspendCancellableCoroutine<String?> { cont ->
+                        tdClient.send(TdApi.DownloadFile(file.fileId, 32, 0L, 0L, true)) { res ->
+                            if (res is TdApi.File && res.local.isDownloadingCompleted && res.local.path.isNotBlank()) {
+                                if (cont.isActive) cont.resume(res.local.path) {}
+                            } else {
+                                if (cont.isActive) cont.resume(null) {}
+                            }
                         }
                     }
+                    if (attemptPath != null) {
+                        downloadedPath = attemptPath
+                        break
+                    }
+                    if (!pausedTransferIds.contains(transferId)) break
                 }
+                downloadedPath
             } finally {
+                pausedTransferIds.remove(transferId)
                 removeTransfer(transferId)
             }
         } ?: return@withContext null
