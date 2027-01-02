@@ -3673,11 +3673,21 @@ private fun StorageSettingsScreen(
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        buckets.take(3).forEach { b ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(b.color))
-                                Text("${b.label} ${"%.1f".format(b.pct)}%", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            buckets.take(3).forEach { b ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(b.color))
+                                    Text("${b.label} ${"%.1f".format(b.pct)}%", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            buckets.drop(3).forEach { b ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(b.color))
+                                    Text("${b.label} ${"%.1f".format(b.pct)}%", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
@@ -3794,10 +3804,14 @@ private fun BackupSettingsScreen(
         }
     }
     fun ensureMediaPermissionAndEnableBackup() {
-        val hasAll = mediaPerms.all {
+        val hasAll = mediaPerms.any {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+        } || (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         if (hasAll) {
             onToggleBackup(true)
         } else {
@@ -3851,7 +3865,7 @@ private fun BackupSettingsScreen(
                 SettingsToggleRow(
                     icon = Icons.Rounded.CloudUpload,
                     title = "Auto Backup",
-                    subtitle = "Only new photos & videos will be uploaded",
+                    subtitle = "Automatically upload photos & videos once",
                     checked = settings.backupEnabled,
                     onCheckedChange = { wantOn ->
                         if (wantOn) ensureMediaPermissionAndEnableBackup() else onToggleBackup(false)

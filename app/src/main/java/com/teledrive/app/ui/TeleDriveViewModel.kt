@@ -999,7 +999,6 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
             ?: spaces.value.firstOrNull { it.isSavedMessages }?.id
             ?: spaces.value.firstOrNull()?.id
             ?: return@withContext
-        val sinceSec = cfg.backupStartedAtSec.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
         val watched = cfg.backupFolders.map { it.lowercase() }.toSet()
         val backedUp = backupPrefs.getStringSet("done_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
         val newItems = mutableListOf<PendingUpload>()
@@ -1023,9 +1022,9 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
                 resolver.query(
                     uri,
                     projection,
-                    "${MediaStore.MediaColumns.DATE_ADDED} >= ?",
-                    arrayOf(sinceSec.toString()),
-                    "${MediaStore.MediaColumns.DATE_ADDED} ASC"
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)

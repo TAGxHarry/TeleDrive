@@ -49,7 +49,6 @@ class TransferForegroundService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TeleDrive::TransferWakeLock").apply {
             setReferenceCounted(false)
         }
-        acquireWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -75,7 +74,8 @@ class TransferForegroundService : Service() {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     } else {
-                        acquireWakeLock()
+                        val hasRunning = list.any { it.status == TransferStatus.ACTIVE || it.status == TransferStatus.QUEUED }
+                        if (hasRunning) acquireWakeLock() else releaseWakeLock()
                         val elapsed = SystemClock.elapsedRealtime() - lastNotifyElapsedMs
                         if (elapsed < 350L) {
                             delay(350L - elapsed)
@@ -86,7 +86,7 @@ class TransferForegroundService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun buildNotification(transfers: List<TransferItem>): Notification {
@@ -121,16 +121,18 @@ class TransferForegroundService : Service() {
         } else {
             "$arrow · ${active.name}"
         }
+        val leftBytes = (active.totalBytes - active.transferredBytes).coerceAtLeast(0L)
         val detail = if (active.status == TransferStatus.QUEUED) {
-            "Queued (${formatBytes(active.totalBytes)})"
+            "Queued · ${formatBytes(active.totalBytes)} left"
         } else {
-            "$pct% · ${formatBytes(active.transferredBytes)} / ${formatBytes(active.totalBytes)} · ${formatSpeed(active.speedBytesPerSec)}"
+            "$pct% · ${formatBytes(active.transferredBytes)} done · ${formatBytes(leftBytes)} left · ${formatSpeed(active.speedBytesPerSec)}"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(detail)
+            .setSubText("$pct%")
             .setProgress(100, pct, active.totalBytes <= 0L)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -141,8 +143,9 @@ class TransferForegroundService : Service() {
             val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
             transfers.take(5).forEach { item ->
                 val p = if (item.totalBytes > 0L) ((item.transferredBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100) else 0
+                val rem = (item.totalBytes - item.transferredBytes).coerceAtLeast(0L)
                 val tag = if (item.isUpload) "↑" else "↓"
-                val st = if (item.status == TransferStatus.QUEUED) "Queued" else "$p%"
+                val st = if (item.status == TransferStatus.QUEUED) "Queued · ${formatBytes(item.totalBytes)}" else "$p% · ${formatBytes(item.transferredBytes)} done · ${formatBytes(rem)} left"
                 inbox.addLine("$tag ${item.name} · $st")
             }
             builder.setStyle(inbox)

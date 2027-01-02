@@ -59,7 +59,11 @@ class TdlibVideoDataSource(
         var read = -1
         for (attempt in 0..1) {
             if (!opened) return C.RESULT_END_OF_INPUT
-            val file = waitForBytes(currentPosition) ?: return C.RESULT_END_OF_INPUT
+            val file = waitForBytes(currentPosition)
+            if (file == null) {
+                if (!opened || (totalSize > 0 && currentPosition >= totalSize)) return C.RESULT_END_OF_INPUT
+                throw IOException("Timed out waiting for stream bytes at offset $currentPosition")
+            }
             read = synchronized(rafLock) {
                 if (!opened || raf !== file) return@synchronized -1
                 file.seek(currentPosition)
@@ -95,8 +99,12 @@ class TdlibVideoDataSource(
             if ((downloaded || tdFile.local.isDownloadingCompleted) && localPath.isNotBlank()) {
                 val readyRaf = synchronized(rafLock) {
                     if (!opened) return@synchronized null
-                    val currentRaf = raf ?: RandomAccessFile(localPath, "r").also { raf = it }
-                    if (currentRaf.length() > offset) currentRaf else null
+                    try {
+                        val currentRaf = raf ?: RandomAccessFile(localPath, "r").also { raf = it }
+                        if (currentRaf.length() > offset) currentRaf else null
+                    } catch (_: java.io.FileNotFoundException) {
+                        null
+                    }
                 }
                 if (readyRaf != null) return readyRaf
                 if (tdFile.local.isDownloadingCompleted) return null

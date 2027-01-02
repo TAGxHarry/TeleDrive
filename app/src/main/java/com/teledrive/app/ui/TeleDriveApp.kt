@@ -147,6 +147,9 @@ fun TeleDriveApp(vm: TeleDriveViewModel) {
     val settings by vm.settings.collectAsState()
     val otaState by vm.otaState.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(appLocked, authStep) {
+        if (appLocked || authStep != AuthStep.READY) showSettings = false
+    }
 
     val rootView = LocalView.current
     val scope = rememberCoroutineScope()
@@ -358,7 +361,7 @@ private fun AppUpdateDialog(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 6.dp
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -370,7 +373,8 @@ private fun AppUpdateDialog(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -380,7 +384,8 @@ private fun AppUpdateDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                         ) {
                             Text(
                                 "NEW UPDATE",
@@ -393,7 +398,8 @@ private fun AppUpdateDialog(
                         Text(
                             if (downloadProgress != null) "Downloading Update..." else "TeleDrive v${release.versionName}",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -950,7 +956,6 @@ private fun HomeScreen(
                                         }
 
                                         Surface(
-                                            modifier = Modifier.onGloballyPositioned { searchBtnBounds = it.boundsInWindow() },
                                             onClick = { showTransfersSheet = true },
                                             shape = RoundedCornerShape(9.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1923,7 +1928,11 @@ private fun CompactFilePopupMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(14.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 8.dp,
+        shadowElevation = 18.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f))
     ) {
         when (subMenu) {
             "organize" -> {
@@ -1952,11 +1961,11 @@ private fun CompactFilePopupMenu(
                 }
                 PopupMenuRow(Icons.Rounded.Download, "Download") { onAction("dl") }
                 PopupMenuRow(Icons.Rounded.Star, if (isStarred) "Unstar" else "Star") { onAction("star") }
-                PopupMenuRow(Icons.Rounded.FolderOpen, "Organize  â–¸") { subMenu = "organize" }
-                PopupMenuRow(Icons.Rounded.Send, "Telegram  â–¸") { subMenu = "telegram" }
+                PopupMenuRow(Icons.Rounded.FolderOpen, "Organize  \u25B8") { subMenu = "organize" }
+                PopupMenuRow(Icons.Rounded.Send, "Telegram  \u25B8") { subMenu = "telegram" }
                 PopupMenuRow(Icons.Rounded.Info, "Details") { onAction("details") }
                 if (canOpenWith) {
-                    PopupMenuRow(Icons.Rounded.Delete, "Delete  â–¸", isDanger = true) { subMenu = "delete" }
+                    PopupMenuRow(Icons.Rounded.Delete, "Delete  \u25B8", isDanger = true) { subMenu = "delete" }
                 } else {
                     PopupMenuRow(Icons.Rounded.Delete, "Delete", isDanger = true) { onAction("del") }
                 }

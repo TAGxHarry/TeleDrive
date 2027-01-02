@@ -740,6 +740,7 @@ class TelegramRepository(private val context: Context) {
     }
 
     private fun parseMessage(msg: TdApi.Message, markerTag: String): DriveFile? {
+        val origDateSec = msg.forwardInfo?.date?.takeIf { it > 0 }?.toLong() ?: msg.date.toLong()
         return when (val c = msg.content) {
             is TdApi.MessageDocument -> {
                 val rawCaption = c.caption?.text.orEmpty()
@@ -756,7 +757,7 @@ class TelegramRepository(private val context: Context) {
                     description = cleanDesc,
                     type = detectTypeFromName(displayName, doc.mimeType),
                     sizeBytes = doc.document.size,
-                    dateSeconds = msg.date.toLong(),
+                    dateSeconds = origDateSec,
                     localPath = verifiedDownloadedPath(doc.document),
                     thumbPath = thumb?.local?.path?.takeIf { thumb.local.isDownloadingCompleted },
                     isApkUpload = rawCaption.contains(markerTag, ignoreCase = true),
@@ -778,7 +779,7 @@ class TelegramRepository(private val context: Context) {
                     description = cleanDesc,
                     type = FileType.VIDEO,
                     sizeBytes = vid.video.size,
-                    dateSeconds = msg.date.toLong(),
+                    dateSeconds = origDateSec,
                     localPath = verifiedDownloadedPath(vid.video),
                     thumbPath = thumb?.local?.path?.takeIf { thumb.local.isDownloadingCompleted },
                     isApkUpload = rawCaption.contains(markerTag, ignoreCase = true),
@@ -789,7 +790,7 @@ class TelegramRepository(private val context: Context) {
                 val rawCaption = c.caption?.text.orEmpty()
                 val largest = c.photo.sizes.maxByOrNull { it.width * it.height } ?: return null
                 val thumb = c.photo.sizes.minByOrNull { it.width * it.height }?.photo
-                val (displayName, cleanDesc) = extractNameAndDesc("IMG_${msg.date}.jpg", rawCaption, markerTag)
+                val (displayName, cleanDesc) = extractNameAndDesc("IMG_${origDateSec}.jpg", rawCaption, markerTag)
                 maybePrefetchThumb(thumb)
                 DriveFile(
                     messageId = msg.id,
@@ -800,7 +801,7 @@ class TelegramRepository(private val context: Context) {
                     description = cleanDesc,
                     type = FileType.PHOTO,
                     sizeBytes = largest.photo.size,
-                    dateSeconds = msg.date.toLong(),
+                    dateSeconds = origDateSec,
                     localPath = verifiedDownloadedPath(largest.photo),
                     thumbPath = thumb?.local?.path?.takeIf { thumb.local.isDownloadingCompleted },
                     isApkUpload = rawCaption.contains(markerTag, ignoreCase = true),
@@ -909,20 +910,20 @@ class TelegramRepository(private val context: Context) {
             return
         }
 
-        val newTransfers = mutableListOf<TransferItem>()
-        items.forEach { p ->
-            val tid = idPrefix + UUID.randomUUID().toString()
-            newTransfers.add(
-                TransferItem(
-                    id = tid,
-                    fileId = 0,
-                    name = p.name,
-                    isUpload = true,
-                    totalBytes = p.sizeBytes.coerceAtLeast(1L),
-                    status = TransferStatus.QUEUED,
-                    chatId = chatId
-                )
+        val newTransfers = items.map { p ->
+            TransferItem(
+                id = idPrefix + UUID.randomUUID().toString(),
+                fileId = 0,
+                name = p.name,
+                isUpload = true,
+                totalBytes = p.sizeBytes.coerceAtLeast(1L),
+                status = TransferStatus.QUEUED,
+                chatId = chatId
             )
+        }
+        _transfers.update { newTransfers + it }
+        items.forEachIndexed { idx, p ->
+            val tid = newTransfers[idx].id
             uploadQueue.add(
                 QueuedUploadTask(
                     transferId = tid,
@@ -937,7 +938,6 @@ class TelegramRepository(private val context: Context) {
                 )
             )
         }
-        _transfers.update { newTransfers + it }
         processUploadQueue()
     }
 
@@ -1204,6 +1204,7 @@ class TelegramRepository(private val context: Context) {
     private fun failUploadByMessage(oldMessageId: Long, errorMsg: String?) {
         val matching = _transfers.value.firstOrNull { it.isUpload && it.messageId == oldMessageId }
         if (matching != null) {
+            if (matching.id in pausedTransferIds) return
             cleanupUploadTemp(matching.id)
             removeTransfer(matching.id)
         }
@@ -1216,7 +1217,9 @@ class TelegramRepository(private val context: Context) {
             saveToDownloads(file.localPath, file.name)
             return
         }
-        if (_transfers.value.any { !it.isUpload && it.fileId == file.fileId }) {
+        val existing = _transfers.value.firstOrNull { !it.isUpload && it.fileId == file.fileId }
+        if (existing != null) {
+            if (existing.status == TransferStatus.PAUSED) resumeTransfer(existing)
             return
         }
         // Cancel background thumbnail downloads so main file gets full bandwidth
@@ -1257,9 +1260,20 @@ class TelegramRepository(private val context: Context) {
                 client?.send(TdApi.DeleteMessages(transfer.chatId, longArrayOf(transfer.messageId), true)) {}
             }
             activeUploadTaskMap.remove(transfer.id)?.let { pausedUploadTasks[transfer.id] = it }
+            val iter = uploadQueue.iterator()
+            while (iter.hasNext()) {
+                val q = iter.next()
+                if (q.transferId == transfer.id) {
+                    iter.remove()
+                    pausedUploadTasks[transfer.id] = q
+                    break
+                }
+            }
             _transfers.update { list ->
                 list.map {
-                    if (it.id == transfer.id) it.copy(status = TransferStatus.PAUSED, speedBytesPerSec = 0L) else it
+                    if (it.id == transfer.id) {
+                        it.copy(status = TransferStatus.PAUSED, speedBytesPerSec = 0L, messageId = 0L, fileId = 0)
+                    } else it
                 }
             }
             processUploadQueue()

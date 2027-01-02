@@ -1,14 +1,14 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
+  "versionCode": 6,
+  "versionName": "1.5",
   "graceDays": 7,
   "forceUpdate": false,
-  "apkUrl": "https://github.com/TAGxHarry/TeleDrive/releases/latest/download/TeleDrive-v1.4.apk",
+  "apkUrl": "https://github.com/TAGxHarry/TeleDrive/releases/latest/download/TeleDrive-v1.5.apk",
   "changelog": [
-    "Storage breakdown tab under Settings (Videos, Photos, Documents, Audio, Other out of 100%)",
-    "Zero-lag async PIN Lock with spring animations, fixed Show/Hide alignment, and clean TeleDrive header",
-    "Smooth slide & fade transitions in Privacy & Change App Lock PIN",
-    "Auto Backup media permissions & automatic refresh for newly sent/uploaded items",
-    "Expandable multi-file progress in background transfer notification"
+    "Consistent Dark & Light theme on Check Update dialog",
+    "Auto Backup uploads existing & new photos/videos once + Android 14+ limited media support",
+    "Preserved original file timestamps after Move/Copy",
+    "Elevated 3-dot file menu with drop shadow and clean submenu arrows",
+    "Fixed upload pause/resume, WakeLock lifecycle, video streaming timeout, and notification progress"
   ]
 }
