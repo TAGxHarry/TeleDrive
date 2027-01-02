@@ -73,6 +73,7 @@ data class AppSettings(
     val backupEnabled: Boolean = false,
     val backupChatId: Long = 0L,
     val backupNetworkMode: String = "WIFI",
-    val backupFolders: Set<String> = setOf("Camera", "Screenshots"),
+    val backupFolders: Set<String> = emptySet(),
+    val backupAllFolders: Set<String> = emptySet(),
     val backupStartedAtSec: Long = 0L
 )

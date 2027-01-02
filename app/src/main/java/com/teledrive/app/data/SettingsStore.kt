@@ -42,7 +42,8 @@ class SettingsStore(context: Context) {
             backupEnabled = prefs.getBoolean("backup_enabled", false),
             backupChatId = prefs.getLong("backup_chat_id", 0L),
             backupNetworkMode = prefs.getString("backup_network_mode", "WIFI") ?: "WIFI",
-            backupFolders = prefs.getStringSet("backup_folders", setOf("Camera", "Screenshots")) ?: setOf("Camera", "Screenshots"),
+            backupFolders = prefs.getStringSet("backup_folders", emptySet()) ?: emptySet(),
+            backupAllFolders = prefs.getStringSet("backup_all_folders", emptySet()) ?: emptySet(),
             backupStartedAtSec = prefs.getLong("backup_started_at_sec", 0L)
         )
     }
@@ -64,6 +65,7 @@ class SettingsStore(context: Context) {
             .putLong("backup_chat_id", settings.backupChatId)
             .putString("backup_network_mode", settings.backupNetworkMode)
             .putStringSet("backup_folders", settings.backupFolders)
+            .putStringSet("backup_all_folders", settings.backupAllFolders)
             .putLong("backup_started_at_sec", settings.backupStartedAtSec)
             .apply()
     }

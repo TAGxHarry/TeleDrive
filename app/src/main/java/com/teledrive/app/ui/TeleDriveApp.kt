@@ -1,4 +1,4 @@
-﻿package com.teledrive.app.ui
+package com.teledrive.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -67,6 +67,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -94,6 +95,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import com.teledrive.app.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -414,7 +417,7 @@ private fun AppUpdateDialog(
                             ) {
                                 Text("What's New", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 release.changelog.forEach { item ->
-                                    Text("âœ“  $item", style = MaterialTheme.typography.bodySmall)
+                                    Text("✓  $item", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -888,7 +891,7 @@ private fun HomeScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(activeTitle, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            if (uploadPct >= 0) "Uploading Â· $uploadPct%" else "Cloud Drive",
+                                            if (uploadPct >= 0) "Uploading · $uploadPct%" else "Cloud Drive",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (uploadPct >= 0) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (uploadPct >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1018,9 +1021,9 @@ private fun HomeScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-                    // Inline Active Transfer Bar with Smooth Cancel Animation & Real Active Priority
+                    // Inline Active Transfer Bar (Downloads only — uploads show on Header Logo Ring)
                     val currentActiveTransfer = activeTransfers
-                        .filter { it.status == TransferStatus.ACTIVE }
+                        .filter { it.status == TransferStatus.ACTIVE && !it.isUpload }
                         .maxByOrNull { (if (it.speedBytesPerSec > 0) 1L else 0L) * 1_000_000_000L + it.transferredBytes }
 
                     var cancellingInlineId by remember { mutableStateOf<String?>(null) }
@@ -1060,7 +1063,7 @@ private fun HomeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = if (isCancellingBar) "Cancelling..." else "${if (active.isUpload) "â†‘" else "â†“"} ${active.name}",
+                                        text = if (isCancellingBar) "Cancelling..." else "${if (active.isUpload) "↑" else "↓"} ${active.name}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isCancellingBar) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -1070,7 +1073,7 @@ private fun HomeScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (!isCancellingBar) {
                                             Text(
-                                                text = "${formatSpeed(active.speedBytesPerSec)} Â· ${formatBytes(active.transferredBytes)}/${formatBytes(active.totalBytes)}",
+                                                text = "${formatSpeed(active.speedBytesPerSec)} · ${formatBytes(active.transferredBytes)}/${formatBytes(active.totalBytes)}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1554,6 +1557,11 @@ private fun HomeScreen(
                                             }
                                         }
                                     )
+                                    LaunchedEffect(dismissState.currentValue) {
+                                        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                                            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                                        }
+                                    }
                                     SwipeToDismissBox(
                                         state = dismissState,
                                         enableDismissFromStartToEnd = selectedKeys.isEmpty(),
@@ -1564,7 +1572,9 @@ private fun HomeScreen(
                                             placementSpec = tween(260)
                                         ),
                                         backgroundContent = {
-                                            val dir = dismissState.dismissDirection
+                                            val isSwiping = dismissState.targetValue != SwipeToDismissBoxValue.Settled ||
+                                                (dismissState.progress > 0.04f && dismissState.progress < 0.99f)
+                                            val dir = if (isSwiping) dismissState.dismissDirection else SwipeToDismissBoxValue.Settled
                                             val bgColor = when (dir) {
                                                 SwipeToDismissBoxValue.StartToEnd -> Color(0xFFEF4444).copy(alpha = 0.22f)
                                                 SwipeToDismissBoxValue.EndToStart -> Color(0xFFF59E0B).copy(alpha = 0.22f)
@@ -2227,7 +2237,7 @@ private fun FileListRow(
                         }
                     }
                     Text(
-                        "${formatBytes(file.sizeBytes)} Â· ${formatDate(file.dateSeconds)}",
+                        "${formatBytes(file.sizeBytes)} · ${formatDate(file.dateSeconds)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -2500,6 +2510,7 @@ private fun AppLockFullScreen(
     var showForgotDialog by remember { mutableStateOf(false) }
     val shakeOffset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    var errorResetJob by remember { mutableStateOf<Job?>(null) }
     var themeBtnCenter by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(Unit) {
@@ -2511,6 +2522,7 @@ private fun AppLockFullScreen(
         val code = digits.joinToString("")
         if (code.length != 6) return
         if (onCheckPin(code)) {
+            errorResetJob?.cancel()
             pinState = "success"
             scope.launch {
                 delay(500L)
@@ -2518,18 +2530,64 @@ private fun AppLockFullScreen(
             }
         } else {
             pinState = "error"
+            for (idx in 0 until 6) digits[idx] = ""
+            runCatching { focusRequesters[0].requestFocus() }
             scope.launch {
                 listOf(-12f, 12f, -8f, 8f, 0f).forEach { target ->
                     shakeOffset.animateTo(target, tween(55))
                 }
             }
+            errorResetJob?.cancel()
+            errorResetJob = scope.launch {
+                delay(2000L)
+                if (pinState == "error") pinState = "idle"
+            }
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val bgColor = MaterialTheme.colorScheme.background
+    val dotColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
     ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(primaryColor.copy(alpha = 0.24f), Color.Transparent),
+                    center = Offset(size.width * 0.2f, size.height * 0.15f),
+                    radius = size.width * 0.85f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF38BDF8).copy(alpha = 0.12f), Color.Transparent),
+                    center = Offset(size.width * 0.88f, size.height * 0.35f),
+                    radius = size.width * 0.7f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF38BDF8).copy(alpha = 0.10f), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.88f),
+                    radius = size.width * 0.8f
+                )
+            )
+            val stepPx = 22.dp.toPx()
+            var y = stepPx
+            while (y < size.height) {
+                var x = stepPx
+                while (x < size.width) {
+                    drawCircle(color = dotColor, radius = 1.1.dp.toPx(), center = Offset(x, y))
+                    x += stepPx
+                }
+                y += stepPx
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2543,14 +2601,21 @@ private fun AppLockFullScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TeleDriveLogo(modifier = Modifier.size(22.dp))
-                    Text("TeleDrive", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(
+                        painter = painterResource(R.drawable.teledrive_app_icon),
+                        contentDescription = "TeleDrive",
+                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp))
+                    )
+                    Column {
+                        Text("TeleDrive", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
+                        Text("Personal Telegram Cloud", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Surface(
                     onClick = { onToggleThemeAt(themeBtnCenter) },
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.onGloballyPositioned { coords ->
                         val b = coords.boundsInRoot()
@@ -2572,31 +2637,24 @@ private fun AppLockFullScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.size(76.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        TeleDriveLogo(modifier = Modifier.size(44.dp))
-                    }
-                }
+                Image(
+                    painter = painterResource(R.drawable.teledrive_app_icon),
+                    contentDescription = "TeleDrive",
+                    modifier = Modifier.size(64.dp).clip(RoundedCornerShape(18.dp))
+                )
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Enter PIN", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Unlock TeleDrive to continue", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                if (pinState == "error") {
-                    Text(
-                        "Incorrect 6-digit PIN",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFEF4444)
-                    )
-                } else {
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("Enter PIN", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    if (pinState == "error") {
+                        Text(
+                            "Incorrect 6-digit PIN",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFEF4444)
+                        )
+                    } else {
+                        Text("Unlock TeleDrive to continue", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
 
                 Row(
@@ -2630,7 +2688,7 @@ private fun AppLockFullScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 BasicTextField(
-                                    value = if (showPin) digits[i] else if (digits[i].isNotEmpty()) "â—" else "",
+                                    value = if (showPin) digits[i] else if (digits[i].isNotEmpty()) "\u25CF" else "",
                                     onValueChange = { raw ->
                                         val clean = raw.filter(Char::isDigit)
                                         pinState = "idle"
@@ -2654,8 +2712,13 @@ private fun AppLockFullScreen(
                                         textAlign = TextAlign.Center
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    decorationBox = { innerTextField ->
+                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            innerTextField()
+                                        }
+                                    },
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .fillMaxSize()
                                         .focusRequester(focusRequesters[i])
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace) {
@@ -2675,12 +2738,25 @@ private fun AppLockFullScreen(
                     }
                 }
 
-                TextButton(onClick = { showPin = !showPin }) {
-                    Text(if (showPin) "Hide PIN" else "Show PIN", fontSize = 12.sp)
-                }
-
-                TextButton(onClick = { showForgotDialog = true }) {
-                    Text("Forgot PIN?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (showPin) "Hide PIN" else "Show PIN",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { showPin = !showPin }.padding(horizontal = 4.dp, vertical = 6.dp)
+                    )
+                    Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Text(
+                        "Forgot PIN?",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { showForgotDialog = true }.padding(horizontal = 4.dp, vertical = 6.dp)
+                    )
                 }
             }
 

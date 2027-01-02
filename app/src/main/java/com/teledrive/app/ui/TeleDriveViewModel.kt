@@ -949,10 +949,22 @@ class TeleDriveViewModel(application: Application) : AndroidViewModel(applicatio
         startBackupMonitorIfNeeded()
     }
 
+    fun addBackupFolder(folderName: String) {
+        val clean = folderName.trim()
+        if (clean.isBlank()) return
+        val cur = _settings.value
+        updateSettings(
+            cur.copy(
+                backupAllFolders = cur.backupAllFolders + clean,
+                backupFolders = cur.backupFolders + clean
+            )
+        )
+    }
+
     fun toggleBackupFolder(folderName: String) {
         val cur = _settings.value
         val next = if (folderName in cur.backupFolders) cur.backupFolders - folderName else cur.backupFolders + folderName
-        updateSettings(cur.copy(backupFolders = next))
+        updateSettings(cur.copy(backupAllFolders = cur.backupAllFolders + folderName, backupFolders = next))
     }
 
     fun setBackupDestination(chatId: Long) {

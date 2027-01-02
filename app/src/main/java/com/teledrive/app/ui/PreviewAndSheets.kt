@@ -1,5 +1,6 @@
 package com.teledrive.app.ui
 
+import com.teledrive.app.data.OtaState
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -1003,6 +1004,7 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
     val settings by vm.settings.collectAsState()
+    val otaState by vm.otaState.collectAsState()
     val spaces by vm.spaces.collectAsState()
     val appLockEnabled by vm.appLockEnabled.collectAsState()
     val cacheBytes by vm.cacheSizeBytes.collectAsState()
@@ -1030,6 +1032,7 @@ fun SettingsScreen(
             onToggleBackup = { vm.toggleAutoBackup(it) },
             onSelectDestination = { vm.setBackupDestination(it) },
             onSelectNetwork = { vm.setBackupNetworkMode(it) },
+            onAddFolder = { vm.addBackupFolder(it) },
             onToggleFolder = { vm.toggleBackupFolder(it) }
         )
         return
@@ -1196,52 +1199,12 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
-                    SettingsActionRow(
-                        icon = Icons.Rounded.CloudUpload,
-                        title = "Backup",
-                        subtitle = "Photos & videos auto backup",
-                        actionText = "Open",
-                        onClick = { subScreen = "backup" }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-
-                    SettingsActionRow(
-                        icon = Icons.Rounded.Lock,
-                        title = "Privacy",
-                        subtitle = "App Lock & Security",
-                        actionText = "Open",
-                        onClick = { subScreen = "privacy" }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-
                     SettingsToggleRow(
                         icon = Icons.Rounded.HighQuality,
                         title = "Original Quality",
                         subtitle = "No compression",
                         checked = settings.originalQuality,
                         onCheckedChange = { vm.updateSettings(settings.copy(originalQuality = it)) }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-
-                    SettingsActionRow(
-                        icon = Icons.Rounded.CloudUpload,
-                        title = "Backup",
-                        subtitle = "Photos & videos auto backup",
-                        actionText = "Open",
-                        onClick = { subScreen = "backup" }
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-
-                    SettingsActionRow(
-                        icon = Icons.Rounded.Lock,
-                        title = "Privacy",
-                        subtitle = "App Lock & Security",
-                        actionText = "Open",
-                        onClick = { subScreen = "privacy" }
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
@@ -1262,6 +1225,23 @@ fun SettingsScreen(
                         subtitle = formatBytes(cacheBytes),
                         actionText = "Clear",
                         onClick = { vm.clearCache() }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    val updateSub = when (val st = otaState) {
+                        is OtaState.Checking -> "Checking for updates..."
+                        is OtaState.UpToDate -> "v${st.currentVersion} · Up to date"
+                        is OtaState.UpdateAvailable -> "v${st.release.versionName} available"
+                        is OtaState.Error -> st.message
+                        else -> "Current: v${com.teledrive.app.BuildConfig.VERSION_NAME}"
+                    }
+                    SettingsActionRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        title = "Check for Updates",
+                        subtitle = updateSub,
+                        actionText = if (otaState is OtaState.Checking) "..." else "Check",
+                        onClick = { if (otaState !is OtaState.Checking) vm.checkForUpdates(silent = false) }
                     )
                 }
             }
@@ -3309,9 +3289,36 @@ private fun PrivacySettingsScreen(
     onChangePin: (String, String) -> Boolean,
     onDisablePin: (String) -> Boolean
 ) {
-    var showSetPinDialog by remember { mutableStateOf(false) }
-    var showChangePinDialog by remember { mutableStateOf(false) }
-    var showDisablePinDialog by remember { mutableStateOf(false) }
+    var subPage by remember { mutableStateOf("main") } // main | set | change | disable
+    var pinInput by remember { mutableStateOf("") }
+    var newPinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var errText by remember { mutableStateOf<String?>(null) }
+
+    fun openSubPage(page: String) {
+        pinInput = ""
+        newPinInput = ""
+        confirmPinInput = ""
+        errText = null
+        subPage = page
+    }
+
+    BackHandler(enabled = subPage != "main") {
+        subPage = "main"
+    }
+
+    val headerTitle = when (subPage) {
+        "set" -> "Set 6-Digit PIN"
+        "change" -> "Change App Lock PIN"
+        "disable" -> "Disable App Lock"
+        else -> "Privacy"
+    }
+    val headerSubtitle = when (subPage) {
+        "set" -> "Protect TeleDrive on launch"
+        "change" -> "Requires old 6-digit PIN"
+        "disable" -> "Enter current PIN to turn off"
+        else -> "App Lock & Security"
+    }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
         Column(
@@ -3326,171 +3333,190 @@ private fun PrivacySettingsScreen(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.size(40.dp).clickable(onClick = onBack)
+                    modifier = Modifier.size(40.dp).clickable {
+                        if (subPage == "main") onBack() else subPage = "main"
+                    }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
                     }
                 }
                 Column {
-                    Text("Privacy", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("App Lock & Security", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(headerTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(headerSubtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SettingsToggleRow(
-                        icon = Icons.Rounded.Lock,
-                        title = "App Lock",
-                        subtitle = "Ask 6-digit PIN every time TeleDrive opens",
-                        checked = appLockEnabled,
-                        onCheckedChange = { wantOn ->
-                            if (wantOn) showSetPinDialog = true else showDisablePinDialog = true
+            when (subPage) {
+                "main" -> {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SettingsToggleRow(
+                                icon = Icons.Rounded.Lock,
+                                title = "App Lock",
+                                subtitle = "Ask 6-digit PIN every time TeleDrive opens",
+                                checked = appLockEnabled,
+                                onCheckedChange = { wantOn ->
+                                    if (wantOn) openSubPage("set") else openSubPage("disable")
+                                }
+                            )
+                            if (appLockEnabled) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Key,
+                                    title = "Change App Lock PIN",
+                                    subtitle = "Requires old 6-digit PIN",
+                                    actionText = "Change",
+                                    onClick = { openSubPage("change") }
+                                )
+                            }
                         }
-                    )
-                    if (appLockEnabled) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Key,
-                            title = "Change App Lock PIN",
-                            subtitle = "Requires old 6-digit PIN",
-                            actionText = "Change",
-                            onClick = { showChangePinDialog = true }
-                        )
+                    }
+                }
+
+                "set" -> {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StudyInputField(
+                                label = "6-digit PIN",
+                                value = pinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { pinInput = it; errText = null } },
+                                placeholder = "Enter 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            StudyInputField(
+                                label = "Confirm PIN",
+                                value = confirmPinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { confirmPinInput = it; errText = null } },
+                                placeholder = "Re-enter 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            errText?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.5.sp) }
+                            Button(
+                                onClick = {
+                                    when {
+                                        pinInput.length != 6 -> errText = "Enter 6 digits"
+                                        pinInput != confirmPinInput -> errText = "PINs do not match"
+                                        else -> {
+                                            onSetPin(pinInput)
+                                            subPage = "main"
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) {
+                                Text("Save PIN", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                "change" -> {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StudyInputField(
+                                label = "Old PIN",
+                                value = pinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { pinInput = it; errText = null } },
+                                placeholder = "Enter old 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            StudyInputField(
+                                label = "New PIN",
+                                value = newPinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { newPinInput = it; errText = null } },
+                                placeholder = "Enter new 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            StudyInputField(
+                                label = "Confirm New PIN",
+                                value = confirmPinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { confirmPinInput = it; errText = null } },
+                                placeholder = "Re-enter new 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            errText?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.5.sp) }
+                            Button(
+                                onClick = {
+                                    when {
+                                        pinInput.length != 6 -> errText = "Enter old 6-digit PIN"
+                                        newPinInput.length != 6 -> errText = "Enter new 6-digit PIN"
+                                        newPinInput != confirmPinInput -> errText = "New PINs do not match"
+                                        !onChangePin(pinInput, newPinInput) -> errText = "Incorrect old PIN"
+                                        else -> subPage = "main"
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) {
+                                Text("Update PIN", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                "disable" -> {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StudyInputField(
+                                label = "6-digit PIN",
+                                value = pinInput,
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { pinInput = it; errText = null } },
+                                placeholder = "Enter 6-digit PIN",
+                                isPassword = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                            )
+                            errText?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.5.sp) }
+                            Button(
+                                onClick = {
+                                    if (!onDisablePin(pinInput)) errText = "Incorrect PIN" else subPage = "main"
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(46.dp)
+                            ) {
+                                Text("Disable App Lock", fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
         }
-    }
-
-    if (showSetPinDialog) {
-        var pin by remember { mutableStateOf("") }
-        var confirm by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showSetPinDialog = false },
-            title = { Text("Set 6-Digit PIN", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { pin = it; err = null } },
-                        label = { Text("6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    OutlinedTextField(
-                        value = confirm,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { confirm = it; err = null } },
-                        label = { Text("Confirm 6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    when {
-                        pin.length != 6 -> err = "Enter 6 digits"
-                        pin != confirm -> err = "PINs do not match"
-                        else -> {
-                            onSetPin(pin)
-                            showSetPinDialog = false
-                        }
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showSetPinDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showChangePinDialog) {
-        var oldP by remember { mutableStateOf("") }
-        var newP by remember { mutableStateOf("") }
-        var confP by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showChangePinDialog = false },
-            title = { Text("Change App Lock PIN", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = oldP,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { oldP = it; err = null } },
-                        label = { Text("Old 6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    OutlinedTextField(
-                        value = newP,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { newP = it; err = null } },
-                        label = { Text("New 6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    OutlinedTextField(
-                        value = confP,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { confP = it; err = null } },
-                        label = { Text("Confirm new 6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    when {
-                        oldP.length != 6 -> err = "Enter old 6-digit PIN"
-                        newP.length != 6 -> err = "Enter new 6-digit PIN"
-                        newP != confP -> err = "New PINs do not match"
-                        !onChangePin(oldP, newP) -> err = "Incorrect old PIN"
-                        else -> showChangePinDialog = false
-                    }
-                }) { Text("Update PIN") }
-            },
-            dismissButton = { TextButton(onClick = { showChangePinDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showDisablePinDialog) {
-        var oldP by remember { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showDisablePinDialog = false },
-            title = { Text("Disable App Lock?", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = oldP,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { oldP = it; err = null } },
-                        label = { Text("Enter 6-digit PIN") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
-                    )
-                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (!onDisablePin(oldP)) err = "Incorrect PIN" else showDisablePinDialog = false
-                }) { Text("Disable") }
-            },
-            dismissButton = { TextButton(onClick = { showDisablePinDialog = false }) { Text("Cancel") } }
-        )
     }
 }
 
@@ -3502,8 +3528,21 @@ private fun BackupSettingsScreen(
     onToggleBackup: (Boolean) -> Unit,
     onSelectDestination: (Long) -> Unit,
     onSelectNetwork: (String) -> Unit,
+    onAddFolder: (String) -> Unit,
     onToggleFolder: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val backupFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        treeUri?.let { uri ->
+            val pickedName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
+                ?.substringAfterLast('/')
+                ?.trim()
+                .orEmpty()
+            if (pickedName.isNotBlank()) {
+                onAddFolder(pickedName)
+            }
+        }
+    }
     var showDestMenu by remember { mutableStateOf(false) }
     var showNetMenu by remember { mutableStateOf(false) }
     val destTitle = spaces.firstOrNull { it.id == settings.backupChatId }?.title
@@ -3564,62 +3603,84 @@ private fun BackupSettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Box {
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Folder,
-                            title = "Backup Destination",
-                            subtitle = "Where new media is saved",
-                            actionText = destTitle,
-                            onClick = { showDestMenu = true }
-                        )
-                        DropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {
-                            spaces.forEach { sp ->
-                                DropdownMenuItem(
-                                    text = { Text(sp.title) },
-                                    onClick = {
-                                        onSelectDestination(sp.id)
-                                        showDestMenu = false
-                                    }
-                                )
-                            }
+                    BackupDropdownRow(
+                        icon = Icons.Rounded.Folder,
+                        title = "Backup Destination",
+                        subtitle = "Where new media is saved",
+                        selectedLabel = destTitle,
+                        expanded = showDestMenu,
+                        onExpand = { showDestMenu = true },
+                        onDismiss = { showDestMenu = false }
+                    ) {
+                        spaces.forEach { sp ->
+                            val isSel = sp.title == destTitle
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        sp.title,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    onSelectDestination(sp.id)
+                                    showDestMenu = false
+                                }
+                            )
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                    Box {
-                        SettingsActionRow(
-                            icon = Icons.Rounded.Wifi,
-                            title = "Upload Over",
-                            subtitle = "Choose network for auto upload",
-                            actionText = netLabel,
-                            onClick = { showNetMenu = true }
-                        )
-                        DropdownMenu(expanded = showNetMenu, onDismissRequest = { showNetMenu = false }) {
-                            listOf(
-                                "WIFI" to "Wi-Fi only",
-                                "DATA" to "Data only",
-                                "BOTH" to "Wi-Fi + Data",
-                                "NONE" to "None"
-                            ).forEach { (code, label) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        onSelectNetwork(code)
-                                        showNetMenu = false
-                                    }
-                                )
-                            }
+                    BackupDropdownRow(
+                        icon = Icons.Rounded.Wifi,
+                        title = "Upload Over",
+                        subtitle = "Choose network for auto upload",
+                        selectedLabel = netLabel,
+                        expanded = showNetMenu,
+                        onExpand = { showNetMenu = true },
+                        onDismiss = { showNetMenu = false }
+                    ) {
+                        listOf(
+                            "WIFI" to "Wi-Fi only",
+                            "DATA" to "Data only",
+                            "BOTH" to "Wi-Fi + Data",
+                            "NONE" to "None"
+                        ).forEach { (code, label) ->
+                            val isSel = code == settings.backupNetworkMode
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    onSelectNetwork(code)
+                                    showNetMenu = false
+                                }
+                            )
                         }
                     }
                 }
             }
 
-            Text(
-                "DEVICE FOLDERS",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "DEVICE FOLDERS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = { backupFolderPicker.launch(null) }) {
+                    Text("+ Choose Folder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -3628,27 +3689,98 @@ private fun BackupSettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    val folders = listOf(
-                        "Camera" to Icons.Rounded.PhotoCamera,
-                        "Screenshots" to Icons.Rounded.Image,
-                        "WhatsApp Images" to Icons.Rounded.Folder,
-                        "WhatsApp Videos" to Icons.Rounded.PlayArrow
-                    )
-                    folders.forEachIndexed { idx, (name, ico) ->
-                        val enabled = name in settings.backupFolders
-                        SettingsToggleRow(
-                            icon = ico,
-                            title = name,
-                            subtitle = if (enabled) "New photos & videos" else "Off",
-                            checked = enabled,
-                            onCheckedChange = { onToggleFolder(name) }
+                    val folders = settings.backupAllFolders.toList().sorted()
+                    if (folders.isEmpty()) {
+                        Text(
+                            "No folders selected yet. Tap + Choose Folder to add.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
                         )
-                        if (idx < folders.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                    } else {
+                        folders.forEachIndexed { idx, name ->
+                            val enabled = name in settings.backupFolders
+                            SettingsToggleRow(
+                                icon = Icons.Rounded.Folder,
+                                title = name,
+                                subtitle = if (enabled) "New photos & videos" else "Off",
+                                checked = enabled,
+                                onCheckedChange = { onToggleFolder(name) }
+                            )
+                            if (idx < folders.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun BackupDropdownRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selectedLabel: String,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    menuContent: @Composable ColumnScope.() -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onExpand)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Box(modifier = Modifier.wrapContentSize(Alignment.TopEnd)) {
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.clickable(onClick = onExpand)
+            ) {
+                Text(
+                    selectedLabel,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = onDismiss,
+                shape = RoundedCornerShape(16.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                content = menuContent
+            )
         }
     }
 }
