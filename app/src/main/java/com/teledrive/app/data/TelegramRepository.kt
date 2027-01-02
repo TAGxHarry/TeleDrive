@@ -260,7 +260,7 @@ class TelegramRepository(private val context: Context) {
             TdApi.UpdateNewMessage.CONSTRUCTOR -> {
                 val upd = obj as TdApi.UpdateNewMessage
                 val msg = upd.message
-                if (!msg.isOutgoing && parseMessage(msg, configuredMarkerTag) != null) {
+                if (msg.sendingState == null && parseMessage(msg, configuredMarkerTag) != null) {
                     _refreshSignal.tryEmit(Unit)
                 }
             }

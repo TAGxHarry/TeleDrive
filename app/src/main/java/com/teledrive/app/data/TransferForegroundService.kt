@@ -127,7 +127,7 @@ class TransferForegroundService : Service() {
             "$pct% · ${formatBytes(active.transferredBytes)} / ${formatBytes(active.totalBytes)} · ${formatSpeed(active.speedBytesPerSec)}"
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(detail)
@@ -136,7 +136,18 @@ class TransferForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setContentIntent(pi)
-            .build()
+
+        if (transfers.size > 1) {
+            val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
+            transfers.take(5).forEach { item ->
+                val p = if (item.totalBytes > 0L) ((item.transferredBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100) else 0
+                val tag = if (item.isUpload) "↑" else "↓"
+                val st = if (item.status == TransferStatus.QUEUED) "Queued" else "$p%"
+                inbox.addLine("$tag ${item.name} · $st")
+            }
+            builder.setStyle(inbox)
+        }
+        return builder.build()
     }
 
     private fun ensureChannel() {

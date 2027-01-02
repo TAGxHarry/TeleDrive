@@ -1006,6 +1006,7 @@ fun SettingsScreen(
     val settings by vm.settings.collectAsState()
     val otaState by vm.otaState.collectAsState()
     val spaces by vm.spaces.collectAsState()
+    val files by vm.files.collectAsState()
     val appLockEnabled by vm.appLockEnabled.collectAsState()
     val cacheBytes by vm.cacheSizeBytes.collectAsState()
     val context = LocalContext.current
@@ -1021,6 +1022,13 @@ fun SettingsScreen(
             onSetPin = { pin -> vm.setAppLockPin(pin) },
             onChangePin = { oldP, newP -> vm.changeAppLockPin(oldP, newP) },
             onDisablePin = { oldP -> vm.disableAppLock(oldP) }
+        )
+        return
+    }
+    if (subScreen == "storage") {
+        StorageSettingsScreen(
+            files = files,
+            onBack = { subScreen = null }
         )
         return
     }
@@ -1155,6 +1163,16 @@ fun SettingsScreen(
                         subtitle = "Photos & videos auto backup",
                         actionText = "Open",
                         onClick = { subScreen = "backup" }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    SettingsActionRow(
+                        icon = Icons.Rounded.PieChart,
+                        title = "Storage",
+                        subtitle = "Photos, videos, docs & usage breakdown",
+                        actionText = "Open",
+                        onClick = { subScreen = "storage" }
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
@@ -3347,7 +3365,20 @@ private fun PrivacySettingsScreen(
                 }
             }
 
-            when (subPage) {
+            AnimatedContent(
+                targetState = subPage,
+                transitionSpec = {
+                    if (targetState != "main") {
+                        (slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { -it / 6 } + fadeOut(tween(160)))
+                    } else {
+                        (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(180)) { it / 6 } + fadeOut(tween(160)))
+                    }
+                },
+                label = "privacy_subpage"
+            ) { page ->
+            when (page) {
                 "main" -> {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -3516,6 +3547,206 @@ private fun PrivacySettingsScreen(
                     }
                 }
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageSettingsScreen(
+    files: List<DriveFile>,
+    onBack: () -> Unit
+) {
+    val docExts = remember {
+        setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "odt", "ods", "odp")
+    }
+    val audioExts = remember {
+        setOf("mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "amr", "wma")
+    }
+
+    data class StorageBucket(
+        val label: String,
+        val countLabel: String,
+        val bytes: Long,
+        val pct: Float,
+        val color: Color,
+        val icon: ImageVector
+    )
+
+    var videoBytes = 0L; var videoCount = 0
+    var photoBytes = 0L; var photoCount = 0
+    var docBytes = 0L; var docCount = 0
+    var audioBytes = 0L; var audioCount = 0
+    var otherBytes = 0L; var otherCount = 0
+
+    for (f in files) {
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        when {
+            f.type == FileType.VIDEO || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "flv", "3gp") -> {
+                videoBytes += f.sizeBytes; videoCount++
+            }
+            f.type == FileType.PHOTO || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp") -> {
+                photoBytes += f.sizeBytes; photoCount++
+            }
+            ext in audioExts -> {
+                audioBytes += f.sizeBytes; audioCount++
+            }
+            ext in docExts -> {
+                docBytes += f.sizeBytes; docCount++
+            }
+            else -> {
+                otherBytes += f.sizeBytes; otherCount++
+            }
+        }
+    }
+
+    val totalBytes = (videoBytes + photoBytes + docBytes + audioBytes + otherBytes).coerceAtLeast(1L)
+    val buckets = listOf(
+        StorageBucket("Videos", "Total $videoCount Videos", videoBytes, (videoBytes * 100f / totalBytes), Color(0xFF5B9BD5), Icons.Rounded.PlayCircle),
+        StorageBucket("Photos", "Total $photoCount Photos", photoBytes, (photoBytes * 100f / totalBytes), Color(0xFF52B788), Icons.Rounded.Image),
+        StorageBucket("Documents", "Total $docCount Documents · PDF, Word, Excel, PPT", docBytes, (docBytes * 100f / totalBytes), Color(0xFFD4A373), Icons.Rounded.Description),
+        StorageBucket("Audio", "Total $audioCount Audio files", audioBytes, (audioBytes * 100f / totalBytes), Color(0xFF9B89B3), Icons.Rounded.MusicNote),
+        StorageBucket("Other", "Total $otherCount Other files · ZIP, APK & more", otherBytes, (otherBytes * 100f / totalBytes), Color(0xFF71717A), Icons.Rounded.Inventory2)
+    )
+    val actualTotal = videoBytes + photoBytes + docBytes + audioBytes + otherBytes
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.size(40.dp).clickable(onClick = onBack)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+                    }
+                }
+                Column {
+                    Text("Storage", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("Breakdown out of 100%", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column {
+                            Text("Total TeleDrive Used", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(formatBytes(actualTotal), fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text("${files.size} files · 100%", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        buckets.filter { it.bytes > 0L }.forEach { b ->
+                            Box(
+                                modifier = Modifier
+                                    .weight((b.bytes.toFloat() / totalBytes.toFloat()).coerceAtLeast(0.02f))
+                                    .fillMaxHeight()
+                                    .background(b.color)
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        buckets.take(3).forEach { b ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(b.color))
+                                Text("${b.label} ${"%.1f".format(b.pct)}%", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    buckets.forEachIndexed { idx, b ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = b.color.copy(alpha = 0.14f),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(b.icon, contentDescription = null, tint = b.color, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    Column {
+                                        Text(b.label, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(b.countLabel, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(formatBytes(b.bytes), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text("${"%.1f".format(b.pct)}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = b.color)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth((b.pct / 100f).coerceIn(0f, 1f))
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(b.color)
+                                )
+                            }
+                        }
+                        if (idx < buckets.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3541,6 +3772,36 @@ private fun BackupSettingsScreen(
             if (pickedName.isNotBlank()) {
                 onAddFolder(pickedName)
             }
+        }
+    }
+    val mediaPerms = remember {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+                android.Manifest.permission.READ_MEDIA_VIDEO
+            )
+        } else {
+            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        if (granted.values.any { it }) {
+            onToggleBackup(true)
+        } else {
+            Toast.makeText(context, "Media permission required for Auto Backup", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun ensureMediaPermissionAndEnableBackup() {
+        val hasAll = mediaPerms.all {
+            androidx.core.content.ContextCompat.checkSelfPermission(context, it) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (hasAll) {
+            onToggleBackup(true)
+        } else {
+            mediaPermLauncher.launch(mediaPerms)
         }
     }
     var showDestMenu by remember { mutableStateOf(false) }
@@ -3592,7 +3853,9 @@ private fun BackupSettingsScreen(
                     title = "Auto Backup",
                     subtitle = "Only new photos & videos will be uploaded",
                     checked = settings.backupEnabled,
-                    onCheckedChange = onToggleBackup
+                    onCheckedChange = { wantOn ->
+                        if (wantOn) ensureMediaPermissionAndEnableBackup() else onToggleBackup(false)
+                    }
                 )
             }
 

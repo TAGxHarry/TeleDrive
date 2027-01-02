@@ -5,10 +5,12 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.alpha
@@ -22,8 +24,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.core.view.drawToBitmap
 import kotlin.math.hypot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -2513,34 +2517,40 @@ private fun AppLockFullScreen(
     var errorResetJob by remember { mutableStateOf<Job?>(null) }
     var themeBtnCenter by remember { mutableStateOf(Offset.Zero) }
 
+    var isCheckingPin by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         delay(80L)
         runCatching { focusRequesters[0].requestFocus() }
     }
 
     fun triggerPinCheck() {
+        if (isCheckingPin) return
         val code = digits.joinToString("")
         if (code.length != 6) return
-        if (onCheckPin(code)) {
-            errorResetJob?.cancel()
-            pinState = "success"
-            scope.launch {
+        isCheckingPin = true
+        scope.launch {
+            val ok = withContext(Dispatchers.Default) { onCheckPin(code) }
+            isCheckingPin = false
+            if (ok) {
+                errorResetJob?.cancel()
+                pinState = "success"
                 delay(500L)
                 onUnlockSuccess()
-            }
-        } else {
-            pinState = "error"
-            for (idx in 0 until 6) digits[idx] = ""
-            runCatching { focusRequesters[0].requestFocus() }
-            scope.launch {
-                listOf(-12f, 12f, -8f, 8f, 0f).forEach { target ->
-                    shakeOffset.animateTo(target, tween(55))
+            } else {
+                pinState = "error"
+                for (idx in 0 until 6) digits[idx] = ""
+                runCatching { focusRequesters[0].requestFocus() }
+                launch {
+                    listOf(-12f, 12f, -8f, 8f, 0f).forEach { target ->
+                        shakeOffset.animateTo(target, tween(55))
+                    }
                 }
-            }
-            errorResetJob?.cancel()
-            errorResetJob = scope.launch {
-                delay(2000L)
-                if (pinState == "error") pinState = "idle"
+                errorResetJob?.cancel()
+                errorResetJob = launch {
+                    delay(2000L)
+                    if (pinState == "error") pinState = "idle"
+                }
             }
         }
     }
@@ -2549,11 +2559,11 @@ private fun AppLockFullScreen(
     val bgColor = MaterialTheme.colorScheme.background
     val dotColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgColor)
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = bgColor
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
                 brush = Brush.radialGradient(
@@ -2601,16 +2611,9 @@ private fun AppLockFullScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Image(
-                        painter = painterResource(R.drawable.teledrive_app_icon),
-                        contentDescription = "TeleDrive",
-                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp))
-                    )
-                    Column {
-                        Text("TeleDrive", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
-                        Text("Personal Telegram Cloud", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                Column {
+                    Text("TeleDrive", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
+                    Text("Personal Telegram Cloud", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Surface(
                     onClick = { onToggleThemeAt(themeBtnCenter) },
@@ -2626,6 +2629,7 @@ private fun AppLockFullScreen(
                         Icon(
                             if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                             contentDescription = "Theme",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -2644,7 +2648,12 @@ private fun AppLockFullScreen(
                 )
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Enter PIN", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "Enter PIN",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
                     if (pinState == "error") {
                         Text(
                             "Incorrect 6-digit PIN",
@@ -2680,11 +2689,24 @@ private fun AppLockFullScreen(
                             animationSpec = tween(220),
                             label = "pin_bg_$i"
                         )
+                        val boxScale by animateFloatAsState(
+                            targetValue = if (digits[i].isNotEmpty() || pinState == "success") 1.04f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "pin_scale_$i"
+                        )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = boxBg,
                             border = BorderStroke(2.dp, borderColor),
-                            modifier = Modifier.size(width = 44.dp, height = 50.dp)
+                            modifier = Modifier
+                                .size(width = 44.dp, height = 50.dp)
+                                .graphicsLayer {
+                                    scaleX = boxScale
+                                    scaleY = boxScale
+                                }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 BasicTextField(
@@ -2739,7 +2761,7 @@ private fun AppLockFullScreen(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -2747,7 +2769,11 @@ private fun AppLockFullScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { showPin = !showPin }.padding(horizontal = 4.dp, vertical = 6.dp)
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .width(68.dp)
+                            .clickable { showPin = !showPin }
+                            .padding(vertical = 6.dp)
                     )
                     Text("·", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     Text(
@@ -2755,12 +2781,17 @@ private fun AppLockFullScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { showForgotDialog = true }.padding(horizontal = 4.dp, vertical = 6.dp)
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier
+                            .width(80.dp)
+                            .clickable { showForgotDialog = true }
+                            .padding(vertical = 6.dp)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
         }
     }
 
